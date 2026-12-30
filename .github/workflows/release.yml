@@ -11,7 +11,7 @@ jobs:
   windows-release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked
       - run: cargo build --release --locked
@@ -22,7 +22,7 @@ jobs:
           Get-FileHash dist/mchose-k87-windows-x86_64.exe -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  mchose-k87-windows-x86_64.exe" } |
             Set-Content dist/SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3.1.1
         with:
           files: |
             dist/mchose-k87-windows-x86_64.exe
