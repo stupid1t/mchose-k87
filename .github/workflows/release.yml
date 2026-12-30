@@ -1,0 +1,30 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/mchose-k87.exe dist/mchose-k87-windows-x86_64.exe
+          Get-FileHash dist/mchose-k87-windows-x86_64.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  mchose-k87-windows-x86_64.exe" } |
+            Set-Content dist/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/mchose-k87-windows-x86_64.exe
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
