@@ -9,6 +9,7 @@
 - 查询官方 FN/多媒体快捷键，并在终端返回内置操作说明书
 - 读取并切换 3 个固定板载配置槽位
 - 保存最多 27 个本地自定义灯光方案，支持增删改查、dry-run 与一键应用
+- 只控制指示灯的具名场景与可选 TTL；TTL 到期自动恢复七彩循环待机（速度 3、亮度 50%）
 - 写入后读回校验，避免“参数已保存但灯没亮”的假成功
 - 每个命令支持稳定的 `--json` 输出
 - 所有写操作支持 `--dry-run`，先查看将发送的完整 HID 报告
@@ -60,6 +61,13 @@ mchose-k87 profile switch --slot 1
 mchose-k87 scheme save --name office
 mchose-k87 scheme apply --name office --dry-run
 mchose-k87 scheme apply --name office
+
+# 指示灯场景与 TTL
+mchose-k87 indicator scene save --name busy --effect flow --color "#2563EB" --brightness 80 --speed 5
+mchose-k87 indicator apply --name busy
+mchose-k87 indicator apply --name busy --ttl 10s
+mchose-k87 indicator status --json
+mchose-k87 indicator off
 mchose-k87 light status
 
 # 背光灯：白色常亮 80%
@@ -104,6 +112,7 @@ mchose-k87 light set --zone backlight --color blue --brightness 30 --dry-run --j
 | `profile list` | 显示固定板载配置槽位与当前槽位 |
 | `profile switch --slot <N>` | 切换板载配置；支持 `--dry-run` 与读回验证 |
 | `scheme save/list/get/rename/delete/apply` | 管理并应用本地自定义灯光方案；保存三个灯区的完整状态，最多 27 个；删除必须加 `--yes` |
+| `indicator set/apply/off/status/scene` | 只操作指示灯；定义用户场景；支持 `--ttl`，到期自动恢复七彩循环待机（亮度 50%、速度 3） |
 | `light status [--zone]` | 读取当前生效灯效、参数和真实输出状态 |
 | `light get --zone [--effect]` | 读取已经保存的灯效参数 |
 | `light set --zone ...` | 修改参数并启用目标灯效；支持 `--dry-run` |
@@ -213,6 +222,8 @@ mchose-k87 completions powershell
 | `MCHOSE_K87_TIMEOUT_MS` | HID 响应超时，1..60000 ms | `1200` |
 | `MCHOSE_K87_SCHEME_FILE` | 覆盖自定义灯光方案 JSON 文件路径 | `%APPDATA%\mchose-k87\schemes.json` |
 | `MCHOSE_K87_CONFIG_DIR` | 覆盖自定义方案配置目录 | `%APPDATA%\mchose-k87` |
+| `MCHOSE_K87_INDICATOR_SCENE_FILE` | 覆盖指示灯场景 JSON 文件 | `%APPDATA%\mchose-k87\indicator-scenes.json` |
+| `MCHOSE_K87_INDICATOR_STATE_FILE` | 覆盖 TTL/revision 状态文件 | `%APPDATA%\mchose-k87\indicator-state.json` |
 | `NO_COLOR` | 禁用颜色 | 未设置 |
 | `FORCE_COLOR` | 即使在管道中也强制颜色 | 未设置 |
 | `CI` | `true`/`1` 时禁用交互颜色 | 未设置 |
@@ -246,6 +257,24 @@ K87 V3 的灯光由两部分共同决定：
 网页版能力与 CLI 覆盖边界见 [docs/COVERAGE.md](docs/COVERAGE.md)。未覆盖的改键、高级键、宏、GIF、云端、色彩校准、音乐律动、固件升级和恢复出厂均记录了暂缓原因。
 
 自定义方案是 CLI 管理的本地灯光快照，不会改写改键、宏或性能配置。板载配置只有键盘报告的固定槽位，可读取和切换；不支持凭空新增或删除硬件槽位。需要把当前板载配置保存成可反复应用、重命名和删除的灯光方案时，使用 `scheme save`。
+
+### 指示灯 TTL
+
+指示灯的灯光方式不做业务语义绑定。应用自己保存并使用场景，例如 `busy`、`message`、`error`。场景只保存颜色、亮度、速度、效果和开关。
+
+```powershell
+mchose-k87 indicator scene save --name message --effect breathing --color "#EC4899" --brightness 55 --speed 4
+mchose-k87 indicator apply --name message --ttl 5s --json
+```
+
+规则：
+
+- `--ttl` 可选；不传时状态一直保持，直到被覆盖或关闭。
+- TTL 到期固定恢复内置 `standby`：七彩循环、速度 3、亮度 50%。
+- 最后一次成功写入生效。
+- 每次新写入都会递增 revision，使旧 TTL 失效；过期定时器不能覆盖更新的状态。
+- TTL 由脱离终端的本地 worker 执行；无需保持当前命令窗口打开。
+- 不实现 owner、优先级、场景冲突仲裁或历史恢复栈。
 
 <a id="troubleshooting"></a>
 

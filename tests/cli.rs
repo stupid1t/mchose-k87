@@ -133,6 +133,7 @@ fn help_json_exposes_discovery_contract() {
     assert!(value["data"]["commands"]["doctor"].is_object());
     assert!(value["data"]["commands"]["device status"].is_object());
     assert!(value["data"]["commands"]["settings set"].is_object());
+    assert!(value["data"]["commands"]["indicator set/apply/off/status/scene"].is_object());
     assert!(value["data"]["commands"]["light set"].is_object());
     assert_eq!(value["data"]["exit_codes"]["75"], "temporary timeout");
 }
@@ -169,7 +170,7 @@ fn version_is_machine_friendly() {
         .arg("--version")
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("mchose-k87 0.3.0"));
+        .stdout(predicate::str::starts_with("mchose-k87 0.4.0"));
 }
 
 #[test]
@@ -318,4 +319,110 @@ fn custom_scheme_store_supports_crud_without_hardware() {
     assert_eq!(deleted["data"]["deleted"], "desk");
     assert_eq!(deleted["data"]["remaining"], 0);
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn indicator_scene_store_supports_crud_without_hardware() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "mchose-k87-indicator-scenes-{}-{stamp}.json",
+        std::process::id()
+    ));
+    let run_scene = |args: &[&str]| {
+        cargo_bin_cmd!("mchose-k87")
+            .env("MCHOSE_K87_INDICATOR_SCENE_FILE", &path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let saved = json_stdout(&run_scene(&[
+        "--json",
+        "indicator",
+        "scene",
+        "save",
+        "--name",
+        "busy",
+        "--effect",
+        "flow",
+        "--color",
+        "#2563EB",
+        "--brightness",
+        "80",
+        "--speed",
+        "5",
+    ]));
+    assert_eq!(saved["data"]["updated"], false);
+    assert_eq!(saved["data"]["scene"]["definition"]["effect"], "flow");
+    assert_eq!(saved["data"]["scene"]["definition"]["speed"], 5);
+
+    let list = json_stdout(&run_scene(&["--json", "indicator", "scene", "list"]));
+    assert_eq!(list["data"]["count"], 1);
+    assert_eq!(list["data"]["scenes"][0]["name"], "busy");
+
+    let renamed = json_stdout(&run_scene(&[
+        "--json",
+        "indicator",
+        "scene",
+        "rename",
+        "--from",
+        "busy",
+        "--to",
+        "working",
+    ]));
+    assert_eq!(renamed["data"]["name"], "working");
+
+    let refused = run_scene(&[
+        "--json",
+        "indicator",
+        "scene",
+        "delete",
+        "--name",
+        "working",
+    ]);
+    assert_eq!(refused.status.code(), Some(2));
+    let deleted = json_stdout(&run_scene(&[
+        "--json",
+        "indicator",
+        "scene",
+        "delete",
+        "--name",
+        "working",
+        "--yes",
+    ]));
+    assert_eq!(deleted["data"]["remaining"], 0);
+
+    let reserved = run_scene(&[
+        "--json",
+        "indicator",
+        "scene",
+        "save",
+        "--name",
+        "standby",
+        "--effect",
+        "rainbow",
+    ]);
+    assert_eq!(reserved.status.code(), Some(2));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn invalid_indicator_ttl_is_rejected_before_hardware_access() {
+    for value in ["50ms", "forever", "25h"] {
+        let output = run(&[
+            "--json",
+            "indicator",
+            "set",
+            "--effect",
+            "solid",
+            "--ttl",
+            value,
+        ]);
+        assert_eq!(output.status.code(), Some(2));
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["status"], "error");
+    }
 }

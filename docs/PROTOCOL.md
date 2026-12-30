@@ -162,6 +162,16 @@ Payload `[slot]`，slot 从 0 开始，必须小于 base-info 返回的 onboard 
 
 `scheme` 不引入新的设备命令。保存方案时读取 profile 和三路当前生效灯效参数；应用方案时复用 `0x0303`、`0x0302`、`0x030B`，并在每个区域回读验证。方案存于用户本地 JSON 文件，最多 27 个，只保存普通灯光状态，不改写改键、宏、性能设置或固件。
 
+### Indicator scenes and TTL worker
+
+`indicator` 只操作指示灯，不触碰背光灯和环绕灯。场景由用户定义，CLI 不内置业务语义。暂停或临时状态可附加 `--ttl`；CLI 保存单调递增 revision，并启动脱离终端的隐藏 worker。
+
+- 没有 TTL：状态保持到下一次写入或手动关闭。
+- 有 TTL：到期固定恢复内置 `standby`，即七彩循环、速度 3、亮度 50%。
+- 任何新的指示灯写入都会递增 revision 并取消旧 pending job。
+- worker 到期时只有在 revision 未变化且硬件仍等于该次写入的 expected 状态时才恢复 standby；因此旧 TTL 或外部 M HUB 修改不会被过期任务盲目覆盖。
+- 不实现优先级、owner、冲突仲裁或历史状态栈。
+
 ### FN queries and manual
 
 `fn list` 与 `manual` 是内置只读文档功能，不发送 HID 命令。内容依据官方 `MCHOSE 20260310.pdf`，并把多媒体 Fn 键按 Windows/macOS 模式区分。

@@ -24,6 +24,7 @@
 | 操作说明书返回 | `manual --topic ...` | 返回连接、快捷键、灯光、多媒体、电源、驱动、充电说明 |
 | 固定板载配置列表与切换 | `profile list`、`profile switch --slot N` | 真机槽位 0 → 1 → 0 切换并读回验证 |
 | 自定义灯光方案增删改查与生效 | `scheme save/list/get/rename/delete/apply` | 真机保存当前灯光、修改灯光、实际应用方案恢复；CRUD 与确认删除有测试 |
+| 指示灯专用场景与 TTL | `indicator set/apply/off/status`、`indicator scene ...` | 真机 3 秒 TTL 后自动恢复七彩循环待机；新写入使旧 TTL 失效 |
 | JSON、字段筛选、dry-run、补全、doctor | 全部命令 | 自动化测试与真机 smoke test |
 
 ## 暂缓：实现成本高、交互重或风险高

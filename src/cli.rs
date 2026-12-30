@@ -6,11 +6,12 @@ use clap::{CommandFactory, Parser};
 use serde_json::{Value, json};
 
 use crate::args::{
-    Cli, Command, DeviceAction, FnAction, LightAction, ProfileAction, SchemeAction, SetArgs,
-    SettingsAction, SettingsSetArgs,
+    Cli, Command, DeviceAction, FnAction, IndicatorAction, IndicatorSceneAction, LightAction,
+    ProfileAction, SchemeAction, SetArgs, SettingsAction, SettingsSetArgs,
 };
 use crate::device::{Keyboard, SettingsPatch};
 use crate::error::{AppError, EXIT_OK};
+use crate::indicator;
 use crate::manual;
 use crate::output::Warning;
 use crate::output::{
@@ -41,6 +42,13 @@ pub fn run() -> u8 {
             };
         }
     };
+
+    if let Some(Command::InternalIndicatorWorker(args)) = &cli.command {
+        return match indicator::run_worker(args.revision) {
+            Ok(()) => EXIT_OK,
+            Err(error) => error.exit_code,
+        };
+    }
 
     if cli.help_json {
         return emit_help_json(&cli, started);
@@ -120,12 +128,28 @@ fn execute(cli: &Cli) -> Result<Rendered, AppError> {
             LightAction::Use(args) => {
                 let mut keyboard = open_keyboard(cli)?;
                 let effect = args.zone.resolve_effect(&args.effect)?;
+                let transaction = if !args.dry_run && args.zone == Zone::Indicator {
+                    Some(indicator::begin_transaction()?)
+                } else {
+                    None
+                };
                 let result = keyboard.use_effect(args.zone, effect, args.dry_run)?;
+                if let Some(transaction) = transaction {
+                    transaction.cancel_and_finish()?;
+                }
                 Ok(render::mutation(&result, &palette))
             }
             LightAction::Off(args) => {
                 let mut keyboard = open_keyboard(cli)?;
+                let transaction = if !args.dry_run && args.zone == Zone::Indicator {
+                    Some(indicator::begin_transaction()?)
+                } else {
+                    None
+                };
                 let result = keyboard.disable_zone(args.zone, args.dry_run)?;
+                if let Some(transaction) = transaction {
+                    transaction.cancel_and_finish()?;
+                }
                 Ok(render::disable(&result, &palette))
             }
             LightAction::On(args) => execute_on(cli, args.zone, args.dry_run, &palette),
@@ -146,7 +170,15 @@ fn execute(cli: &Cli) -> Result<Rendered, AppError> {
             }
             ProfileAction::Switch(args) => {
                 let mut keyboard = open_keyboard(cli)?;
+                let transaction = if !args.dry_run {
+                    Some(indicator::begin_transaction()?)
+                } else {
+                    None
+                };
                 let result = keyboard.switch_profile(args.slot, args.dry_run)?;
+                if let Some(transaction) = transaction {
+                    transaction.cancel_and_finish()?;
+                }
                 Ok(render::profile_switch(&result, &palette))
             }
         },
@@ -175,9 +207,87 @@ fn execute(cli: &Cli) -> Result<Rendered, AppError> {
             }
             SchemeAction::Apply(args) => {
                 let mut keyboard = open_keyboard(cli)?;
-                schemes::apply(&mut keyboard, &args.name, args.dry_run)
+                let transaction = if !args.dry_run {
+                    Some(indicator::begin_transaction()?)
+                } else {
+                    None
+                };
+                let rendered = schemes::apply(&mut keyboard, &args.name, args.dry_run)?;
+                if let Some(transaction) = transaction {
+                    transaction.cancel_and_finish()?;
+                }
+                Ok(rendered)
             }
         },
+        Command::Indicator(args) => match &args.action {
+            IndicatorAction::Set(args) => {
+                let definition = indicator::IndicatorDefinition::build(
+                    args.style.effect,
+                    args.style.color.as_deref(),
+                    args.style.brightness,
+                    args.style.speed,
+                )?;
+                let mut keyboard = open_keyboard(cli)?;
+                indicator::apply_indicator(&mut keyboard, None, &definition, args.ttl, args.dry_run)
+            }
+            IndicatorAction::Apply(args) => {
+                let definition = indicator::scene_definition(&args.name)?;
+                let mut keyboard = open_keyboard(cli)?;
+                indicator::apply_indicator(
+                    &mut keyboard,
+                    Some(&args.name),
+                    &definition,
+                    args.ttl,
+                    args.dry_run,
+                )
+            }
+            IndicatorAction::Off(args) => {
+                let mut keyboard = open_keyboard(cli)?;
+                indicator::apply_indicator(
+                    &mut keyboard,
+                    None,
+                    &indicator::IndicatorDefinition::Off,
+                    None,
+                    args.dry_run,
+                )
+            }
+            IndicatorAction::Status => {
+                let mut keyboard = open_keyboard(cli)?;
+                indicator::status_indicator(&mut keyboard)
+            }
+            IndicatorAction::Scene(args) => match &args.action {
+                IndicatorSceneAction::Save(args) => {
+                    let definition = indicator::IndicatorDefinition::build(
+                        args.style.effect,
+                        args.style.color.as_deref(),
+                        args.style.brightness,
+                        args.style.speed,
+                    )?;
+                    indicator::scene_save(&args.name, definition)
+                }
+                IndicatorSceneAction::List => indicator::scene_list(),
+                IndicatorSceneAction::Get(args) => indicator::scene_get(&args.name),
+                IndicatorSceneAction::Rename(args) => indicator::scene_rename(&args.from, &args.to),
+                IndicatorSceneAction::Delete(args) => {
+                    if !args.yes {
+                        return Err(AppError::usage(
+                            format!(
+                                "refusing to delete indicator scene '{}' without confirmation",
+                                args.name
+                            ),
+                            format!(
+                                "Repeat with --yes: mchose-k87 indicator scene delete --name '{}' --yes",
+                                args.name
+                            ),
+                        ));
+                    }
+                    indicator::scene_delete(&args.name)
+                }
+            },
+        },
+        Command::InternalIndicatorWorker(_) => {
+            unreachable!("worker handled before command dispatch")
+        }
         Command::Fn(args) => match &args.action {
             FnAction::List(args) => {
                 Ok(manual::render_shortcuts(args.mode, args.category, &palette))
@@ -375,7 +485,15 @@ fn execute_set(cli: &Cli, args: &SetArgs, palette: &Palette) -> Result<Rendered,
         green,
         blue,
     };
+    let transaction = if !args.dry_run && args.zone == Zone::Indicator {
+        Some(indicator::begin_transaction()?)
+    } else {
+        None
+    };
     let result = keyboard.apply_effect(args.zone, effect, params, args.dry_run)?;
+    if let Some(transaction) = transaction {
+        transaction.cancel_and_finish()?;
+    }
     Ok(render::mutation(&result, palette))
 }
 
@@ -388,18 +506,18 @@ fn execute_on(
     let mut keyboard = open_keyboard(cli)?;
     let profile = keyboard.profile_config()?;
     let effect_id = profile.active_effects().get(zone);
-    let effect = zone
-        .effects()
-        .iter()
-        .copied()
-        .find(|item| item.id == effect_id)
-        .ok_or_else(|| {
-            AppError::protocol(format!(
-                "{} is using unknown effect ID {effect_id}",
-                zone.label()
-            ))
-        })?;
+    let effect = zone.find_effect(effect_id).ok_or_else(|| {
+        AppError::protocol(format!(
+            "{} is using unknown effect ID {effect_id}",
+            zone.label()
+        ))
+    })?;
     let stored = keyboard.get_effect_params(zone, effect_id)?;
+    let transaction = if !dry_run && zone == Zone::Indicator {
+        Some(indicator::begin_transaction()?)
+    } else {
+        None
+    };
     let result = if stored.enabled && stored.brightness > 0 {
         keyboard.use_effect(zone, effect, dry_run)?
     } else {
@@ -410,6 +528,9 @@ fn execute_on(
         }
         keyboard.apply_effect(zone, effect, params, dry_run)?
     };
+    if let Some(transaction) = transaction {
+        transaction.cancel_and_finish()?;
+    }
     Ok(render::mutation(&result, palette))
 }
 
@@ -514,6 +635,7 @@ fn emit_help_json(cli: &Cli, started: Instant) -> u8 {
             "scheme list/get/save/rename/delete/apply": {"description": "CRUD and apply local custom lighting schemes for all three zones", "mutates": true, "delete_requires_yes": true, "apply_supports_dry_run": true, "limit": 27},
             "fn list": {"description": "Query verified FN shortcuts", "filters": {"mode": ["all", "windows", "mac"], "category": ["all", "system", "lighting", "connection", "multimedia"]}},
             "manual": {"description": "Return embedded K87 V3 operation manual sections", "topics": ["all", "overview", "connection", "shortcuts", "lighting", "multimedia", "power", "driver", "charging"]},
+            "indicator set/apply/off/status/scene": {"description": "Indicator-only raw state, user-defined scenes, optional TTL with built-in standby fallback", "mutates": true, "supports_dry_run": true, "ttl": {"automatic_fallback": {"effect": "rainbow", "brightness": 50, "speed": 3}, "stale_timer_rule": "newest write increments revision and invalidates older timers"}},
             "completions": {"description": "Generate shell completions", "arguments": {"shell": ["bash", "zsh", "fish", "powershell", "elvish"]}},
         },
         "global_flags": {
@@ -526,7 +648,7 @@ fn emit_help_json(cli: &Cli, started: Instant) -> u8 {
             "timeout_ms": {"type": "integer", "default": 1200, "env": "MCHOSE_K87_TIMEOUT_MS"},
         },
         "exit_codes": {"0": "success", "1": "general/HID I/O error", "2": "usage/input error", "3": "device not found", "4": "permission denied", "75": "temporary timeout", "76": "protocol error", "78": "configuration error", "141": "stdout pipe closed"},
-        "examples": ["mchose-k87 doctor --json", "mchose-k87 device status --json", "mchose-k87 fn list --mode windows", "mchose-k87 manual --topic lighting --json", "mchose-k87 scheme save --name office", "mchose-k87 scheme apply --name office --dry-run --json", "mchose-k87 profile switch --slot 1 --dry-run --json"],
+        "examples": ["mchose-k87 doctor --json", "mchose-k87 indicator scene save --name busy --effect flow --color '#2563EB' --brightness 80 --speed 5", "mchose-k87 indicator apply --name busy --ttl 10s --json", "mchose-k87 indicator status --json", "mchose-k87 fn list --mode windows", "mchose-k87 manual --topic lighting --json", "mchose-k87 scheme apply --name office --dry-run --json"],
     });
     match success_json(&data, &[], started.elapsed(), None).and_then(|text| write_stdout(&text)) {
         Ok(()) => EXIT_OK,
