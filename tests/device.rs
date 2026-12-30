@@ -4,8 +4,8 @@ use mchose_k87::device::{InterfaceInfo, Keyboard, SettingsPatch, Transport};
 use mchose_k87::error::AppError;
 use mchose_k87::protocol::{
     CMD_GET_BASE_INFO, CMD_GET_BATTERY, CMD_GET_FW_VERSION, CMD_GET_LIGHT, CMD_GET_PROFILE,
-    CMD_SET_LIGHT, CMD_SET_MODE, CMD_SET_PROFILE, EffectParams, REPORT_ID, Zone, decode_packet,
-    xor_checksum,
+    CMD_SET_LIGHT, CMD_SET_MODE, CMD_SET_PROFILE, CMD_SWITCH_PROFILE, EffectParams, REPORT_ID,
+    Zone, decode_packet, xor_checksum,
 };
 
 struct FakeTransport {
@@ -13,6 +13,7 @@ struct FakeTransport {
     profile: Vec<u8>,
     replies: VecDeque<Vec<u8>>,
     writes: usize,
+    active_profile: u8,
 }
 
 impl FakeTransport {
@@ -28,6 +29,7 @@ impl FakeTransport {
             profile: vec![0, 0, 6, 0, 2, 3, 2, 1, 0, 0x22, 0],
             replies: VecDeque::new(),
             writes: 0,
+            active_profile: 0,
         }
     }
 
@@ -85,10 +87,30 @@ impl Transport for FakeTransport {
                 self.reply(&request, &[0]);
             }
             CMD_GET_BASE_INFO => {
+                let profile_info = (3 << 2) | self.active_profile;
                 self.reply(
                     &request,
                     &[
-                        55, 56, 35, 32, 3, 2, 0, 0, 0, 16, 2, 0, 99, 0, 12, 228, 0, 213, 155, 245,
+                        55,
+                        56,
+                        35,
+                        32,
+                        3,
+                        2,
+                        0,
+                        0,
+                        0,
+                        16,
+                        2,
+                        0,
+                        99,
+                        0,
+                        profile_info,
+                        228,
+                        0,
+                        213,
+                        155,
+                        245,
                     ],
                 );
             }
@@ -101,6 +123,10 @@ impl Transport for FakeTransport {
                 self.reply(&request, reply);
             }
             CMD_GET_BATTERY => self.reply(&request, &[0, 99]),
+            CMD_SWITCH_PROFILE => {
+                self.active_profile = payload[0];
+                self.reply(&request, &[0, 0, self.active_profile]);
+            }
             command => panic!("unexpected command {command:#06x}"),
         }
         Ok(report.len())
@@ -230,7 +256,7 @@ fn device_status_reads_battery_firmware_connection_and_profile_info() {
     assert_eq!(status.firmware.receiver, "32");
     assert_eq!(status.profile.active_index, 0);
     assert_eq!(status.profile.onboard_count, 3);
-    assert_eq!(status.profile.order, vec![0, 1, 2, 3]);
+    assert_eq!(status.profile.order, vec![0, 1, 2]);
     assert_eq!(status.wheel_key_mode, "volume");
     assert_eq!(status.calibration_rgb, [213, 155, 245]);
 }
@@ -275,4 +301,25 @@ fn settings_patch_preserves_unrelated_fields_and_supports_dry_run() {
     assert_eq!(keyboard.transport().profile[1] & 0x02, 0x02);
     assert_eq!(keyboard.transport().profile[8], 1);
     assert_eq!(keyboard.settings().unwrap().report_rate_hz, 2000);
+}
+
+#[test]
+fn onboard_profile_switch_is_verified_and_supports_dry_run() {
+    let mut keyboard = keyboard();
+    assert_eq!(keyboard.profile_slots().unwrap().active_index, 0);
+    let planned = keyboard.switch_profile(1, true).unwrap();
+    assert!(planned.dry_run);
+    assert!(planned.changed);
+    assert_eq!(planned.previous_slot, 0);
+    assert_eq!(planned.active_slot, 1);
+    assert_eq!(planned.planned_reports.len(), 1);
+    assert_eq!(keyboard.profile_slots().unwrap().active_index, 0);
+
+    let applied = keyboard.switch_profile(1, false).unwrap();
+    assert!(!applied.dry_run);
+    assert!(applied.changed);
+    assert_eq!(keyboard.profile_slots().unwrap().active_index, 1);
+
+    let invalid = keyboard.switch_profile(3, false).unwrap_err();
+    assert_eq!(invalid.code, "INPUT_INVALID");
 }

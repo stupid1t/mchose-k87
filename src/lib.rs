@@ -4,6 +4,8 @@ pub mod args;
 pub mod cli;
 pub mod device;
 pub mod error;
+pub mod manual;
 pub mod output;
 pub mod protocol;
 pub mod render;
+pub mod schemes;

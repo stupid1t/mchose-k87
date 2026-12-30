@@ -6,16 +6,19 @@ use clap::{CommandFactory, Parser};
 use serde_json::{Value, json};
 
 use crate::args::{
-    Cli, Command, DeviceAction, LightAction, SetArgs, SettingsAction, SettingsSetArgs,
+    Cli, Command, DeviceAction, FnAction, LightAction, ProfileAction, SchemeAction, SetArgs,
+    SettingsAction, SettingsSetArgs,
 };
 use crate::device::{Keyboard, SettingsPatch};
 use crate::error::{AppError, EXIT_OK};
+use crate::manual;
 use crate::output::Warning;
 use crate::output::{
     Palette, select_fields, success_json, with_next_steps, write_stderr, write_stdout,
 };
 use crate::protocol::{CUSTOM_COLOR_INDEX, EffectParams, RANDOM_COLOR_INDEX, Zone, parse_color};
 use crate::render::{self, Rendered};
+use crate::schemes;
 
 pub fn run() -> u8 {
     let started = Instant::now();
@@ -135,6 +138,52 @@ fn execute(cli: &Cli) -> Result<Rendered, AppError> {
             }
             SettingsAction::Set(args) => execute_settings_set(cli, args, &palette),
         },
+        Command::Profile(args) => match &args.action {
+            ProfileAction::List => {
+                let mut keyboard = open_keyboard(cli)?;
+                let info = keyboard.profile_slots()?;
+                Ok(render::profiles(&info, &palette))
+            }
+            ProfileAction::Switch(args) => {
+                let mut keyboard = open_keyboard(cli)?;
+                let result = keyboard.switch_profile(args.slot, args.dry_run)?;
+                Ok(render::profile_switch(&result, &palette))
+            }
+        },
+        Command::Scheme(args) => match &args.action {
+            SchemeAction::List => schemes::list(),
+            SchemeAction::Save(args) => {
+                let mut keyboard = open_keyboard(cli)?;
+                schemes::save(&mut keyboard, &args.name)
+            }
+            SchemeAction::Get(args) => schemes::get(&args.name),
+            SchemeAction::Rename(args) => schemes::rename(&args.from, &args.to),
+            SchemeAction::Delete(args) => {
+                if !args.yes {
+                    return Err(AppError::usage(
+                        format!(
+                            "refusing to delete custom scheme '{}' without confirmation",
+                            args.name
+                        ),
+                        format!(
+                            "Repeat the command with --yes: mchose-k87 scheme delete --name '{}' --yes",
+                            args.name
+                        ),
+                    ));
+                }
+                schemes::delete(&args.name)
+            }
+            SchemeAction::Apply(args) => {
+                let mut keyboard = open_keyboard(cli)?;
+                schemes::apply(&mut keyboard, &args.name, args.dry_run)
+            }
+        },
+        Command::Fn(args) => match &args.action {
+            FnAction::List(args) => {
+                Ok(manual::render_shortcuts(args.mode, args.category, &palette))
+            }
+        },
+        Command::Manual(args) => manual::render_manual(args.topic, &palette),
     }
 }
 
@@ -460,6 +509,11 @@ fn emit_help_json(cli: &Cli, started: Instant) -> u8 {
             "light on": {"description": "Enable one zone output", "mutates": true, "supports_dry_run": true},
             "settings get": {"description": "Read report rate, sleep, Win lock, and Mac mode"},
             "settings set": {"description": "Change performance or system settings", "mutates": true, "supports_dry_run": true, "flags": {"report_rate": {"type": "integer", "enum": [1000, 2000, 4000, 8000]}, "sleep_minutes": {"type": "integer", "range": [60, 1800], "step": 30}, "never_sleep": {"type": "boolean"}, "win_lock": {"type": "boolean"}, "mac_mode": {"type": "boolean"}}},
+            "profile list": {"description": "Show the active fixed onboard profile slot and slot count"},
+            "profile switch": {"description": "Switch to another onboard profile slot by zero-based index", "mutates": true, "supports_dry_run": true},
+            "scheme list/get/save/rename/delete/apply": {"description": "CRUD and apply local custom lighting schemes for all three zones", "mutates": true, "delete_requires_yes": true, "apply_supports_dry_run": true, "limit": 27},
+            "fn list": {"description": "Query verified FN shortcuts", "filters": {"mode": ["all", "windows", "mac"], "category": ["all", "system", "lighting", "connection", "multimedia"]}},
+            "manual": {"description": "Return embedded K87 V3 operation manual sections", "topics": ["all", "overview", "connection", "shortcuts", "lighting", "multimedia", "power", "driver", "charging"]},
             "completions": {"description": "Generate shell completions", "arguments": {"shell": ["bash", "zsh", "fish", "powershell", "elvish"]}},
         },
         "global_flags": {
@@ -472,7 +526,7 @@ fn emit_help_json(cli: &Cli, started: Instant) -> u8 {
             "timeout_ms": {"type": "integer", "default": 1200, "env": "MCHOSE_K87_TIMEOUT_MS"},
         },
         "exit_codes": {"0": "success", "1": "general/HID I/O error", "2": "usage/input error", "3": "device not found", "4": "permission denied", "75": "temporary timeout", "76": "protocol error", "78": "configuration error", "141": "stdout pipe closed"},
-        "examples": ["mchose-k87 doctor --json", "mchose-k87 device status --json", "mchose-k87 settings get --json", "mchose-k87 settings set --report-rate 2000 --dry-run --json", "mchose-k87 light set --zone backlight --color blue --brightness 30 --dry-run"],
+        "examples": ["mchose-k87 doctor --json", "mchose-k87 device status --json", "mchose-k87 fn list --mode windows", "mchose-k87 manual --topic lighting --json", "mchose-k87 scheme save --name office", "mchose-k87 scheme apply --name office --dry-run --json", "mchose-k87 profile switch --slot 1 --dry-run --json"],
     });
     match success_json(&data, &[], started.elapsed(), None).and_then(|text| write_stdout(&text)) {
         Ok(()) => EXIT_OK,

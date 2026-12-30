@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use crate::device::{
-    DeviceStatus, DisableResult, InterfaceInfo, MutationResult, ParamsView, SettingsMutation,
-    SettingsView, StatusResult,
+    DeviceStatus, DisableResult, InterfaceInfo, MutationResult, ParamsView, ProfileSlotInfo,
+    ProfileSwitchResult, SettingsMutation, SettingsView, StatusResult,
 };
 use crate::output::{Palette, Warning};
 use crate::protocol::{EffectDefinition, EffectParams, ProfileConfig, RANDOM_COLOR_INDEX, Zone};
@@ -83,11 +83,7 @@ pub fn info(interface: &InterfaceInfo, profile: ProfileConfig, palette: &Palette
         .iter()
         .map(|zone| {
             let effect_id = profile.active_effects().get(*zone);
-            let effect = zone
-                .effects()
-                .iter()
-                .copied()
-                .find(|item| item.id == effect_id);
+            let effect = zone.find_effect(effect_id);
             json!({
                 "zone": zone.name(),
                 "zone_label": zone.label(),
@@ -125,11 +121,7 @@ pub fn info(interface: &InterfaceInfo, profile: ProfileConfig, palette: &Palette
     ];
     for zone in Zone::ALL {
         let effect_id = profile.active_effects().get(zone);
-        let effect = zone
-            .effects()
-            .iter()
-            .copied()
-            .find(|item| item.id == effect_id);
+        let effect = zone.find_effect(effect_id);
         human.push(format!(
             "{}: {} · {}",
             zone.label(),
@@ -250,6 +242,73 @@ pub fn settings_mutation(result: &SettingsMutation, palette: &Palette) -> Render
         vec![
             "Verify settings: mchose-k87 settings get --json".to_owned(),
             "Check device status: mchose-k87 device status --json".to_owned(),
+        ],
+    );
+    rendered.dry_run = Some(result.dry_run);
+    rendered
+}
+
+pub fn profiles(info: &ProfileSlotInfo, palette: &Palette) -> Rendered {
+    let data = serde_json::to_value(info).expect("profile slots are serializable");
+    let mut lines = vec![palette.bold(&format!("板载配置（共 {} 个）", info.onboard_count))];
+    for slot in 0..info.onboard_count {
+        let marker = if slot == info.active_index {
+            palette.green("● 当前")
+        } else {
+            palette.dim("○")
+        };
+        lines.push(format!("  {marker}  槽位 {slot}"));
+    }
+    Rendered::new(
+        data,
+        lines.join("\n"),
+        info.active_index.to_string(),
+        vec![
+            format!(
+                "Preview switching: mchose-k87 profile switch --slot {} --dry-run --json",
+                if info.active_index == 0 {
+                    1 % info.onboard_count.max(1)
+                } else {
+                    0
+                }
+            ),
+            "Save current lighting as a custom scheme: mchose-k87 scheme save --name office"
+                .to_owned(),
+        ],
+    )
+}
+
+pub fn profile_switch(result: &ProfileSwitchResult, palette: &Palette) -> Rendered {
+    let data = serde_json::to_value(result).expect("profile switch result is serializable");
+    let state = if result.dry_run && result.changed {
+        "计划切换（未写入键盘）"
+    } else if result.dry_run {
+        "已经处于该板载配置（未写入）"
+    } else if result.changed {
+        "已切换板载配置"
+    } else {
+        "已经是当前板载配置"
+    };
+    let mut lines = vec![format!(
+        "{} {}",
+        palette.bold(state),
+        format!("板载槽位 {} → {}", result.previous_slot, result.active_slot)
+    )];
+    if result.dry_run && !result.planned_reports.is_empty() {
+        for report in &result.planned_reports {
+            lines.push(format!(
+                "Planned HID report: {} {}",
+                report.command, report.report
+            ));
+        }
+    }
+    let mut rendered = Rendered::new(
+        data,
+        lines.join("\n"),
+        result.active_slot.to_string(),
+        vec![
+            "Verify slot: mchose-k87 profile list --json".to_owned(),
+            "Inspect lighting in this slot: mchose-k87 light status --json".to_owned(),
         ],
     );
     rendered.dry_run = Some(result.dry_run);
@@ -528,12 +587,7 @@ pub fn params_summary(params: &ParamsView) -> String {
 fn effect_title(zone: Zone, effect: Option<EffectDefinition>, effect_id: u8) -> String {
     if let Some(effect) = effect {
         format!("{} ({}, ID {})", effect.label, effect.name, effect.id)
-    } else if let Some(effect) = zone
-        .effects()
-        .iter()
-        .copied()
-        .find(|item| item.id == effect_id)
-    {
+    } else if let Some(effect) = zone.find_effect(effect_id) {
         format!("{} ({}, ID {})", effect.label, effect.name, effect.id)
     } else {
         format!("未知灯效 (ID {effect_id})")

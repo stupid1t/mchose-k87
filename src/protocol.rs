@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 
@@ -21,6 +21,7 @@ pub const CMD_SET_PROFILE: u16 = 0x030B;
 pub const CMD_GET_BASE_INFO: u16 = 0x0900;
 pub const CMD_GET_FW_VERSION: u16 = 0x0901;
 pub const CMD_GET_BATTERY: u16 = 0x0904;
+pub const CMD_SWITCH_PROFILE: u16 = 0x0906;
 
 pub const CUSTOM_COLOR_INDEX: u8 = 9;
 pub const RANDOM_COLOR_INDEX: u8 = 8;
@@ -166,12 +167,24 @@ impl Zone {
         }
     }
 
+    pub fn all_effects(self) -> impl Iterator<Item = EffectDefinition> {
+        self.effects().iter().copied().chain(
+            (self == Self::Backlight)
+                .then_some(SPECIAL_BACKLIGHT_EFFECTS)
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
+    }
+
+    pub fn find_effect(self, id: u8) -> Option<EffectDefinition> {
+        self.all_effects().find(|effect| effect.id == id)
+    }
+
     pub fn resolve_effect(self, value: &str) -> Result<EffectDefinition, AppError> {
         if let Ok(id) = parse_integer(value) {
             return self
-                .effects()
-                .iter()
-                .copied()
+                .all_effects()
                 .find(|effect| u16::from(effect.id) == id)
                 .ok_or_else(|| {
                     AppError::input(
@@ -181,9 +194,7 @@ impl Zone {
                 });
         }
         let wanted = normalize_name(value);
-        self.effects()
-            .iter()
-            .copied()
+        self.all_effects()
             .find(|effect| normalize_name(effect.name) == wanted || effect.label == value.trim())
             .ok_or_else(|| {
                 let choices = self
@@ -383,6 +394,19 @@ pub const SIDE_EFFECTS: &[EffectDefinition] = &[
     },
 ];
 
+const SPECIAL_BACKLIGHT_EFFECTS: &[EffectDefinition] = &[
+    EffectDefinition {
+        id: 65,
+        name: "custom_static",
+        label: "自定义静态",
+    },
+    EffectDefinition {
+        id: 128,
+        name: "gif",
+        label: "GIF",
+    },
+];
+
 pub fn parse_integer(value: &str) -> Result<u16, std::num::ParseIntError> {
     let text = value.trim();
     if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -392,7 +416,7 @@ pub fn parse_integer(value: &str) -> Result<u16, std::num::ParseIntError> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectParams {
     pub enabled: bool,
     pub brightness: u8,

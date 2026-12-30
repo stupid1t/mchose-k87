@@ -93,6 +93,18 @@ impl AppError {
         )
     }
 
+    pub fn not_found(message: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self::new("RESOURCE_NOT_FOUND", message, fix, EXIT_NOT_FOUND)
+    }
+
+    pub fn conflict(message: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self::new("RESOURCE_CONFLICT", message, fix, 5)
+    }
+
+    pub fn config(message: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self::new("CONFIG_INVALID", message, fix, 78)
+    }
+
     pub fn with_details(mut self, details: Value) -> Self {
         self.details = Some(details);
         self

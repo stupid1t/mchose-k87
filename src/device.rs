@@ -7,9 +7,9 @@ use serde::Serialize;
 use crate::error::AppError;
 use crate::protocol::{
     ActiveEffects, CMD_GET_BASE_INFO, CMD_GET_BATTERY, CMD_GET_FW_VERSION, CMD_GET_LIGHT,
-    CMD_GET_PROFILE, CMD_SET_LIGHT, CMD_SET_MODE, CMD_SET_PROFILE, EffectDefinition, EffectParams,
-    Packet, ProfileConfig, SUPPORTED_PRODUCT_IDS, VENDOR_ID, Zone, decode_packet, encode_packet,
-    product_name, report_bytes,
+    CMD_GET_PROFILE, CMD_SET_LIGHT, CMD_SET_MODE, CMD_SET_PROFILE, CMD_SWITCH_PROFILE,
+    EffectDefinition, EffectParams, Packet, ProfileConfig, SUPPORTED_PRODUCT_IDS, VENDOR_ID, Zone,
+    decode_packet, encode_packet, product_name, report_bytes,
 };
 
 pub const VENDOR_USAGE_PAGE: u16 = 0xFF80;
@@ -292,20 +292,32 @@ impl<T: Transport> Keyboard<T> {
         params: EffectParams,
         dry_run: bool,
     ) -> Result<MutationResult, AppError> {
+        self.apply_effect_with_output(zone, effect, params, true, dry_run)
+    }
+
+    pub fn apply_effect_with_output(
+        &mut self,
+        zone: Zone,
+        effect: EffectDefinition,
+        params: EffectParams,
+        desired_output: bool,
+        dry_run: bool,
+    ) -> Result<MutationResult, AppError> {
         let before_profile = self.profile_config()?;
         let before_stored = self.get_effect_params(zone, effect.id)?;
         let mode_matches = before_profile.active_effects().get(zone) == effect.id;
         let output_enabled = before_profile.zone_enabled(zone);
         let params_match = before_stored == params;
-        let already_done = mode_matches && output_enabled && params_match;
+        let already_done = mode_matches && output_enabled == desired_output && params_match;
+        let effective_enabled = desired_output && params.enabled && params.brightness > 0;
         if already_done {
             return Ok(MutationResult {
                 zone,
                 effect,
-                enabled: true,
+                enabled: effective_enabled,
                 dry_run,
                 changed: false,
-                params: ParamsView::from_params(params, params.enabled),
+                params: ParamsView::from_params(params, effective_enabled),
                 active: before_profile.active_effects(),
                 planned_reports: Vec::new(),
             });
@@ -334,11 +346,15 @@ impl<T: Transport> Keyboard<T> {
             }
             predicted_profile = with_active_effect(predicted_profile, zone, effect.id);
         }
-        if !output_enabled {
-            predicted_profile = predicted_profile.with_zone_enabled(zone, true);
+        if output_enabled != desired_output {
+            predicted_profile = predicted_profile.with_zone_enabled(zone, desired_output);
             if dry_run {
                 planned.push(self.plan(
-                    "enable_zone_output",
+                    if desired_output {
+                        "enable_zone_output"
+                    } else {
+                        "disable_zone_output"
+                    },
                     CMD_SET_PROFILE,
                     &predicted_profile.to_bytes(),
                 )?);
@@ -351,10 +367,10 @@ impl<T: Transport> Keyboard<T> {
             return Ok(MutationResult {
                 zone,
                 effect,
-                enabled: true,
+                enabled: effective_enabled,
                 dry_run: true,
                 changed: true,
-                params: ParamsView::from_params(params, params.enabled),
+                params: ParamsView::from_params(params, effective_enabled),
                 active: predicted_profile.active_effects(),
                 planned_reports: planned,
             });
@@ -374,19 +390,20 @@ impl<T: Transport> Keyboard<T> {
                 after_profile.active_effects().get(zone)
             )));
         }
-        if !after_profile.zone_enabled(zone) {
+        if after_profile.zone_enabled(zone) != desired_output {
             return Err(AppError::protocol(format!(
-                "device did not enable the {} output",
-                zone.label()
+                "device did not {} the {} output",
+                if desired_output { "enable" } else { "disable" },
+                zone.label(),
             )));
         }
         Ok(MutationResult {
             zone,
             effect,
-            enabled: true,
+            enabled: effective_enabled,
             dry_run: false,
             changed: true,
-            params: ParamsView::from_params(after_stored, true),
+            params: ParamsView::from_params(after_stored, effective_enabled),
             active: after_profile.active_effects(),
             planned_reports: Vec::new(),
         })
@@ -475,11 +492,7 @@ impl<T: Transport> Keyboard<T> {
     pub fn disable_zone(&mut self, zone: Zone, dry_run: bool) -> Result<DisableResult, AppError> {
         let before = self.profile_config()?;
         let effect_id = before.active_effects().get(zone);
-        let effect = zone
-            .effects()
-            .iter()
-            .copied()
-            .find(|item| item.id == effect_id);
+        let effect = zone.find_effect(effect_id);
         if !before.zone_enabled(zone) {
             return Ok(DisableResult {
                 zone,
@@ -521,11 +534,7 @@ impl<T: Transport> Keyboard<T> {
     pub fn status(&mut self, zone: Zone) -> Result<StatusResult, AppError> {
         let profile = self.profile_config()?;
         let effect_id = profile.active_effects().get(zone);
-        let effect = zone
-            .effects()
-            .iter()
-            .copied()
-            .find(|item| item.id == effect_id);
+        let effect = zone.find_effect(effect_id);
         let stored = self.get_effect_params(zone, effect_id)?;
         let zone_enabled = profile.zone_enabled(zone);
         let effective = zone_enabled && stored.enabled && stored.brightness > 0;
@@ -669,6 +678,72 @@ impl<T: Transport> Keyboard<T> {
             planned_reports: planned,
         })
     }
+
+    pub fn profile_slots(&mut self) -> Result<ProfileSlotInfo, AppError> {
+        Ok(parse_base_info(&self.request(CMD_GET_BASE_INFO, &[])?)?.profile)
+    }
+
+    pub fn switch_profile(
+        &mut self,
+        slot: u8,
+        dry_run: bool,
+    ) -> Result<ProfileSwitchResult, AppError> {
+        let before = self.profile_slots()?;
+        if slot >= before.onboard_count {
+            return Err(AppError::input(
+                format!("onboard profile slot {slot} does not exist"),
+                format!(
+                    "Valid slots are 0..{} based on the device-reported onboard count",
+                    before.onboard_count.saturating_sub(1)
+                ),
+            ));
+        }
+        if before.active_index == slot {
+            return Ok(ProfileSwitchResult {
+                previous_slot: before.active_index,
+                active_slot: slot,
+                onboard_count: before.onboard_count,
+                dry_run,
+                changed: false,
+                planned_reports: Vec::new(),
+            });
+        }
+        if dry_run {
+            return Ok(ProfileSwitchResult {
+                previous_slot: before.active_index,
+                active_slot: slot,
+                onboard_count: before.onboard_count,
+                dry_run: true,
+                changed: true,
+                planned_reports: vec![self.plan(
+                    "switch_onboard_profile",
+                    CMD_SWITCH_PROFILE,
+                    &[slot],
+                )?],
+            });
+        }
+        let response = self.request(CMD_SWITCH_PROFILE, &[slot])?;
+        if response.first() != Some(&0) || response.get(2) != Some(&slot) {
+            return Err(AppError::protocol(format!(
+                "device rejected profile switch to slot {slot}: {response:?}"
+            )));
+        }
+        let after = self.profile_slots()?;
+        if after.active_index != slot {
+            return Err(AppError::protocol(format!(
+                "profile read-back mismatch: requested slot {slot}, active slot is {}",
+                after.active_index
+            )));
+        }
+        Ok(ProfileSwitchResult {
+            previous_slot: before.active_index,
+            active_slot: slot,
+            onboard_count: after.onboard_count,
+            dry_run: false,
+            changed: true,
+            planned_reports: Vec::new(),
+        })
+    }
 }
 
 fn with_active_effect(mut profile: ProfileConfig, zone: Zone, effect_id: u8) -> ProfileConfig {
@@ -808,13 +883,14 @@ fn parse_base_info(payload: &[u8]) -> Result<RawBaseInfo, AppError> {
     }
     let profile_info = payload[14];
     let order_bits = payload[15];
+    let onboard_count = (profile_info >> 2) & 0x07;
     Ok(RawBaseInfo {
         connect_status: payload[10],
         game_safe_mode: payload[13],
         profile: ProfileSlotInfo {
             active_index: profile_info & 0x03,
-            onboard_count: (profile_info >> 2) & 0x07,
-            order: (0..4)
+            onboard_count,
+            order: (0..onboard_count)
                 .map(|index| (order_bits >> (index * 2)) & 0x03)
                 .collect(),
         },
@@ -896,6 +972,16 @@ pub struct SettingsMutation {
     pub dry_run: bool,
     pub changed: bool,
     pub settings: SettingsView,
+    pub planned_reports: Vec<PlannedReport>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileSwitchResult {
+    pub previous_slot: u8,
+    pub active_slot: u8,
+    pub onboard_count: u8,
+    pub dry_run: bool,
+    pub changed: bool,
     pub planned_reports: Vec<PlannedReport>,
 }
 

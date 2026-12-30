@@ -154,6 +154,18 @@ Payload `[0]` 返回键盘固件，`[1]` 返回接收器固件。响应前两个
 
 Payload 为空，响应 `[charging_status, percent]`。真机返回 `[0, 99]`，与网页版 99% 一致。
 
+### `0x0906` — switch onboard profile
+
+Payload `[slot]`，slot 从 0 开始，必须小于 base-info 返回的 onboard count。真机响应符合 `[00, 00, slot]`，切换后再次读取 `0x0900`，active profile index 等于目标 slot 才视为成功。已验证槽位 0 → 1 → 0。
+
+### CLI custom lighting schemes
+
+`scheme` 不引入新的设备命令。保存方案时读取 profile 和三路当前生效灯效参数；应用方案时复用 `0x0303`、`0x0302`、`0x030B`，并在每个区域回读验证。方案存于用户本地 JSON 文件，最多 27 个，只保存普通灯光状态，不改写改键、宏、性能设置或固件。
+
+### FN queries and manual
+
+`fn list` 与 `manual` 是内置只读文档功能，不发送 HID 命令。内容依据官方 `MCHOSE 20260310.pdf`，并把多媒体 Fn 键按 Windows/macOS 模式区分。
+
 ### Performance and system settings
 
 `settings get` 直接解析 profile 命令 `0x0205` 的 11 字节响应；`settings set` 使用 `0x030B` 回写完整 profile，保留无关字段并读回校验。

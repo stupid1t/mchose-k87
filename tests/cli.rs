@@ -169,7 +169,7 @@ fn version_is_machine_friendly() {
         .arg("--version")
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("mchose-k87 0.2.0"));
+        .stdout(predicate::str::starts_with("mchose-k87 0.3.0"));
 }
 
 #[test]
@@ -184,4 +184,138 @@ fn settings_validation_rejects_unsupported_values_before_touching_hardware() {
         assert_eq!(error["status"], "error");
         assert_eq!(error["error"]["code"], "USAGE_ERROR");
     }
+}
+
+#[test]
+fn fn_query_filters_modes_and_categories() {
+    let value = json_stdout(&run(&[
+        "--json",
+        "fn",
+        "list",
+        "--mode",
+        "windows",
+        "--category",
+        "lighting",
+    ]));
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["data"]["mode"], "windows");
+    assert_eq!(value["data"]["category"], "lighting");
+    assert_eq!(value["data"]["count"], 8);
+    assert!(
+        value["data"]["shortcuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["keys"] == "Fn + 右 Shift")
+    );
+
+    let mac = json_stdout(&run(&[
+        "--json",
+        "fn",
+        "list",
+        "--mode",
+        "mac",
+        "--category",
+        "multimedia",
+    ]));
+    assert_eq!(mac["data"]["count"], 12);
+    assert!(
+        mac["data"]["shortcuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["keys"] == "Fn + F5")
+    );
+}
+
+#[test]
+fn manual_returns_embedded_official_operation_guide() {
+    let value = json_stdout(&run(&["--json", "manual", "--topic", "lighting"]));
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["data"]["topic"], "lighting");
+    assert!(
+        value["data"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Fn + 右 Shift")
+    );
+    assert_eq!(value["data"]["source"]["file"], "MCHOSE 20260310.pdf");
+
+    let all = json_stdout(&run(&["--json", "manual"]));
+    assert!(
+        all["data"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("充电安全说明")
+    );
+}
+
+#[test]
+fn custom_scheme_store_supports_crud_without_hardware() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "mchose-k87-scheme-test-{}-{stamp}.json",
+        std::process::id()
+    ));
+    let zone = serde_json::json!({
+        "zone_enabled": true,
+        "effect_id": 8,
+        "params": {
+            "enabled": true,
+            "brightness": 80,
+            "speed_raw": 4,
+            "color_index": 9,
+            "direction": 0,
+            "red": 255,
+            "green": 255,
+            "blue": 255
+        }
+    });
+    let fixture = serde_json::json!({
+        "schema_version": 1,
+        "schemes": {
+            "office": {
+                "name": "office",
+                "lighting": {"backlight": zone, "indicator": zone, "ambient": zone}
+            }
+        }
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&fixture).unwrap()).unwrap();
+
+    let run_scheme = |args: &[&str]| {
+        cargo_bin_cmd!("mchose-k87")
+            .env("MCHOSE_K87_SCHEME_FILE", &path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let list = json_stdout(&run_scheme(&["--json", "scheme", "list"]));
+    assert_eq!(list["data"]["count"], 1);
+    assert_eq!(list["data"]["schemes"][0]["name"], "office");
+
+    let get = json_stdout(&run_scheme(&[
+        "--json", "scheme", "get", "--name", "office",
+    ]));
+    assert_eq!(get["data"]["lighting"]["backlight"]["effect_id"], 8);
+
+    let rename = json_stdout(&run_scheme(&[
+        "--json", "scheme", "rename", "--from", "office", "--to", "desk",
+    ]));
+    assert_eq!(rename["data"]["name"], "desk");
+
+    let refused = run_scheme(&["--json", "scheme", "delete", "--name", "desk"]);
+    assert_eq!(refused.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "USAGE_ERROR");
+
+    let deleted = json_stdout(&run_scheme(&[
+        "--json", "scheme", "delete", "--name", "desk", "--yes",
+    ]));
+    assert_eq!(deleted["data"]["deleted"], "desk");
+    assert_eq!(deleted["data"]["remaining"], 0);
+    let _ = std::fs::remove_file(path);
 }

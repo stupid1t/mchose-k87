@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
+use crate::manual::{ManualTopic, ShortcutCategory, ShortcutMode};
 use crate::protocol::{Zone, parse_integer};
 
 const EXAMPLES: &str = "EXAMPLES
@@ -8,6 +9,10 @@ const EXAMPLES: &str = "EXAMPLES
   $ mchose-k87 device status --json
   $ mchose-k87 settings get --json
   $ mchose-k87 settings set --report-rate 2000 --dry-run --json
+  $ mchose-k87 fn list --mode windows
+  $ mchose-k87 manual --topic lighting
+  $ mchose-k87 scheme save --name office
+  $ mchose-k87 scheme apply --name office --dry-run
   $ mchose-k87 light status --zone indicator --json
   $ mchose-k87 light set --zone backlight --effect solid --color blue --brightness 30
   $ mchose-k87 light set --zone indicator --color '#7A5CFF' --brightness 60 --dry-run
@@ -30,7 +35,7 @@ EXIT CODES
     name = "mchose-k87",
     version,
     about = "Inspect and control the MCHOSE K87 V3 from the terminal",
-    long_about = "A fast, script-friendly controller for the MCHOSE K87 V3 keyboard.\n\nControls normal lighting, reads battery/firmware/connection status, and changes performance and system settings. Works with the vendor HID interface in USB/2.4G mode; Bluetooth is not supported by that interface.",
+    long_about = "A fast, script-friendly controller for the MCHOSE K87 V3 keyboard.\n\nControls normal lighting, onboard profile switching, local custom lighting schemes, battery/firmware/connection status, performance/system settings, and FN/manual lookup. Works with the vendor HID interface in USB/2.4G mode; Bluetooth is not supported by that interface.",
     after_help = EXAMPLES,
     color = clap::ColorChoice::Never,
     disable_help_subcommand = true
@@ -95,8 +100,143 @@ pub enum Command {
     /// Read or change performance and system settings.
     Settings(SettingsArgs),
 
+    /// List or switch the keyboard's fixed onboard profiles.
+    Profile(ProfileArgs),
+
+    /// Save, list, rename, delete, and apply local custom lighting schemes.
+    Scheme(SchemeArgs),
+
+    /// Query FN and multimedia shortcuts from the official manual.
+    Fn(FnArgs),
+
+    /// Read the embedded K87 V3 operation manual.
+    Manual(ManualArgs),
+
     /// Generate shell completions (bash, zsh, fish, powershell, elvish).
     Completions(CompletionsArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SchemeArgs {
+    #[command(subcommand)]
+    pub action: SchemeAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SchemeAction {
+    /// List local custom lighting schemes.
+    List,
+
+    /// Capture all three lighting zones from the keyboard into a local scheme.
+    Save(SchemeNameArgs),
+
+    /// Show one local custom lighting scheme.
+    Get(SchemeNameArgs),
+
+    /// Rename a local custom lighting scheme.
+    Rename(SchemeRenameArgs),
+
+    /// Delete a local custom lighting scheme; requires --yes.
+    Delete(SchemeDeleteArgs),
+
+    /// Apply a local custom lighting scheme to the keyboard.
+    Apply(SchemeApplyArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SchemeNameArgs {
+    /// Custom lighting scheme name.
+    #[arg(long, value_name = "NAME")]
+    pub name: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SchemeRenameArgs {
+    /// Existing scheme name.
+    #[arg(long = "from", value_name = "OLD_NAME")]
+    pub from: String,
+
+    /// New scheme name.
+    #[arg(long = "to", value_name = "NEW_NAME")]
+    pub to: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SchemeDeleteArgs {
+    /// Custom lighting scheme name.
+    #[arg(long, value_name = "NAME")]
+    pub name: String,
+
+    /// Confirm deletion of the local scheme.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SchemeApplyArgs {
+    /// Custom lighting scheme name.
+    #[arg(long, value_name = "NAME")]
+    pub name: String,
+
+    /// Show the exact HID reports without writing them to the keyboard.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ProfileArgs {
+    #[command(subcommand)]
+    pub action: ProfileAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProfileAction {
+    /// Show onboard profile slots and the active slot.
+    List,
+
+    /// Switch to another onboard profile slot.
+    Switch(ProfileSwitchArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ProfileSwitchArgs {
+    /// Zero-based onboard profile slot reported by `profile list`.
+    #[arg(long, value_name = "SLOT", value_parser = clap::value_parser!(u8).range(0..=15))]
+    pub slot: u8,
+
+    /// Show the exact HID report without writing it to the keyboard.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct FnArgs {
+    #[command(subcommand)]
+    pub action: FnAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FnAction {
+    /// List FN shortcuts with optional mode and category filters.
+    List(FnListArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct FnListArgs {
+    /// Operating-system mode: all, windows, or mac.
+    #[arg(long, value_enum, default_value = "all")]
+    pub mode: ShortcutMode,
+
+    /// Shortcut category: all, system, lighting, connection, or multimedia.
+    #[arg(long, value_enum, default_value = "all")]
+    pub category: ShortcutCategory,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ManualArgs {
+    /// Manual section to return.
+    #[arg(long, value_enum, default_value = "all")]
+    pub topic: ManualTopic,
 }
 
 #[derive(Debug, clap::Args)]

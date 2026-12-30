@@ -6,6 +6,9 @@
 - 支持颜色、亮度、速度、方向、灯效切换与三路总输出开关
 - 读取电池、充电、键盘/接收器固件、连接模式与板载配置槽位
 - 修改回报率、自动休眠、永不休眠、Win 键锁定与 Mac 模式
+- 查询官方 FN/多媒体快捷键，并在终端返回内置操作说明书
+- 读取并切换 3 个固定板载配置槽位
+- 保存最多 27 个本地自定义灯光方案，支持增删改查、dry-run 与一键应用
 - 写入后读回校验，避免“参数已保存但灯没亮”的假成功
 - 每个命令支持稳定的 `--json` 输出
 - 所有写操作支持 `--dry-run`，先查看将发送的完整 HID 报告
@@ -47,6 +50,16 @@ mchose-k87 devices
 mchose-k87 info
 mchose-k87 device status
 mchose-k87 settings get
+# FN 快捷键和说明书
+mchose-k87 fn list --mode windows
+mchose-k87 manual --topic lighting
+
+# 板载配置与自定义灯光方案
+mchose-k87 profile list
+mchose-k87 profile switch --slot 1
+mchose-k87 scheme save --name office
+mchose-k87 scheme apply --name office --dry-run
+mchose-k87 scheme apply --name office
 mchose-k87 light status
 
 # 背光灯：白色常亮 80%
@@ -86,6 +99,11 @@ mchose-k87 light set --zone backlight --color blue --brightness 30 --dry-run --j
 | `effects --zone <ZONE>` | 列出某个区域支持的灯效 ID、英文名和中文名 |
 | `settings get` | 读取回报率、休眠、永不休眠、Win 锁和 Mac 模式 |
 | `settings set ...` | 修改性能或系统设置，保留其他 profile 字段；支持 `--dry-run` |
+| `fn list` | 查询 FN 系统、灯光、连接和 Windows/macOS 多媒体快捷键，可按模式与类别筛选 |
+| `manual --topic <TOPIC>` | 返回内置 K87 V3 操作说明书；主题含 overview、connection、shortcuts、lighting、multimedia、power、driver、charging |
+| `profile list` | 显示固定板载配置槽位与当前槽位 |
+| `profile switch --slot <N>` | 切换板载配置；支持 `--dry-run` 与读回验证 |
+| `scheme save/list/get/rename/delete/apply` | 管理并应用本地自定义灯光方案；保存三个灯区的完整状态，最多 27 个；删除必须加 `--yes` |
 | `light status [--zone]` | 读取当前生效灯效、参数和真实输出状态 |
 | `light get --zone [--effect]` | 读取已经保存的灯效参数 |
 | `light set --zone ...` | 修改参数并启用目标灯效；支持 `--dry-run` |
@@ -193,6 +211,8 @@ mchose-k87 completions powershell
 | --- | --- | --- |
 | `MCHOSE_K87_PID` | 覆盖 USB PID，支持十进制或 `0x` 十六进制 | `0x1015` |
 | `MCHOSE_K87_TIMEOUT_MS` | HID 响应超时，1..60000 ms | `1200` |
+| `MCHOSE_K87_SCHEME_FILE` | 覆盖自定义灯光方案 JSON 文件路径 | `%APPDATA%\mchose-k87\schemes.json` |
+| `MCHOSE_K87_CONFIG_DIR` | 覆盖自定义方案配置目录 | `%APPDATA%\mchose-k87` |
 | `NO_COLOR` | 禁用颜色 | 未设置 |
 | `FORCE_COLOR` | 即使在管道中也强制颜色 | 未设置 |
 | `CI` | `true`/`1` 时禁用交互颜色 | 未设置 |
@@ -224,6 +244,8 @@ K87 V3 的灯光由两部分共同决定：
 协议细节见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
 网页版能力与 CLI 覆盖边界见 [docs/COVERAGE.md](docs/COVERAGE.md)。未覆盖的改键、高级键、宏、GIF、云端、色彩校准、音乐律动、固件升级和恢复出厂均记录了暂缓原因。
+
+自定义方案是 CLI 管理的本地灯光快照，不会改写改键、宏或性能配置。板载配置只有键盘报告的固定槽位，可读取和切换；不支持凭空新增或删除硬件槽位。需要把当前板载配置保存成可反复应用、重命名和删除的灯光方案时，使用 `scheme save`。
 
 <a id="troubleshooting"></a>
 
@@ -275,6 +297,8 @@ mchose-k87 --verbose light status --zone indicator
 - 切换三路灯光输出位
 - 读取设备状态、固件与电池信息
 - 写入已验证的回报率、休眠、Win 锁和 Mac 模式字段
+- 切换键盘报告的固定板载配置槽位
+- 在本地 JSON 文件中管理自定义灯光方案，并通过已验证的灯光写入协议应用
 
 不实现固件升级、OTA、按键映射、宏、校准写入或任意原始写入命令。固件更新后私有协议可能变化。
 
