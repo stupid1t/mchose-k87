@@ -5,8 +5,10 @@ use std::time::Instant;
 use clap::{CommandFactory, Parser};
 use serde_json::{Value, json};
 
-use crate::args::{Cli, Command, LightAction, SetArgs};
-use crate::device::Keyboard;
+use crate::args::{
+    Cli, Command, DeviceAction, LightAction, SetArgs, SettingsAction, SettingsSetArgs,
+};
+use crate::device::{Keyboard, SettingsPatch};
 use crate::error::{AppError, EXIT_OK};
 use crate::output::Warning;
 use crate::output::{
@@ -70,6 +72,13 @@ fn execute(cli: &Cli) -> Result<Rendered, AppError> {
             let devices = crate::device::enumerate_supported(cli.pid)?;
             Ok(render::devices(&devices, &palette))
         }
+        Command::Device(args) => match args.action {
+            DeviceAction::Status => {
+                let mut keyboard = open_keyboard(cli)?;
+                let status = keyboard.device_status()?;
+                Ok(render::device_status(&status, &palette))
+            }
+        },
         Command::Info => {
             let mut keyboard = open_keyboard(cli)?;
             let profile = keyboard.profile_config()?;
@@ -118,7 +127,43 @@ fn execute(cli: &Cli) -> Result<Rendered, AppError> {
             }
             LightAction::On(args) => execute_on(cli, args.zone, args.dry_run, &palette),
         },
+        Command::Settings(args) => match &args.action {
+            SettingsAction::Get => {
+                let mut keyboard = open_keyboard(cli)?;
+                let settings = keyboard.settings()?;
+                Ok(render::settings(&settings, &palette))
+            }
+            SettingsAction::Set(args) => execute_settings_set(cli, args, &palette),
+        },
     }
+}
+
+fn execute_settings_set(
+    cli: &Cli,
+    args: &SettingsSetArgs,
+    palette: &Palette,
+) -> Result<Rendered, AppError> {
+    if args.report_rate.is_none()
+        && args.sleep_minutes.is_none()
+        && args.never_sleep.is_none()
+        && args.win_lock.is_none()
+        && args.mac_mode.is_none()
+    {
+        return Err(AppError::usage(
+            "settings set has nothing to change",
+            "Pass --report-rate, --sleep-minutes, --never-sleep, --win-lock, or --mac-mode. Preview with --dry-run.",
+        ));
+    }
+    let patch = SettingsPatch {
+        report_rate_hz: args.report_rate,
+        sleep_minutes: args.sleep_minutes,
+        never_sleep: args.never_sleep.map(Into::into),
+        win_lock: args.win_lock.map(Into::into),
+        mac_mode: args.mac_mode.map(Into::into),
+    };
+    let mut keyboard = open_keyboard(cli)?;
+    let result = keyboard.apply_settings(patch, args.dry_run)?;
+    Ok(render::settings_mutation(&result, palette))
 }
 
 fn execute_doctor(cli: &Cli, palette: &Palette) -> Result<Rendered, AppError> {
@@ -399,12 +444,13 @@ fn emit_help_json(cli: &Cli, started: Instant) -> u8 {
     let data = json!({
         "name": "mchose-k87",
         "version": env!("CARGO_PKG_VERSION"),
-        "description": "Lighting control for the MCHOSE K87 V3 keyboard",
+        "description": "Lighting, device-status, performance, and system control for the MCHOSE K87 V3 keyboard",
         "output_schema_version": crate::output::OUTPUT_SCHEMA_VERSION,
         "commands": {
             "doctor": {"description": "Diagnose binary, HID backend, device, and read-only protocol health", "auth_required": false, "exit_zero_when_diagnostics_complete": true},
             "devices": {"description": "List supported HID interfaces", "output": "array"},
             "info": {"description": "Show keyboard, firmware, and active effects", "output": "object"},
+            "device status": {"description": "Read battery, charging, firmware, connection, profile-slot, wheel-key, and calibration status"},
             "effects": {"description": "List effects for a zone", "flags": {"zone": {"type": "string", "required": true, "enum": ["backlight", "indicator", "ambient"]}}},
             "light status": {"description": "Show active effect and effective output state", "flags": {"zone": {"type": "string", "required": false}}},
             "light get": {"description": "Read saved effect parameters", "flags": {"zone": {"type": "string", "required": true}, "effect": {"type": "string", "required": false}}},
@@ -412,6 +458,8 @@ fn emit_help_json(cli: &Cli, started: Instant) -> u8 {
             "light use": {"description": "Activate a saved effect", "mutates": true, "supports_dry_run": true},
             "light off": {"description": "Disable one zone output", "mutates": true, "supports_dry_run": true},
             "light on": {"description": "Enable one zone output", "mutates": true, "supports_dry_run": true},
+            "settings get": {"description": "Read report rate, sleep, Win lock, and Mac mode"},
+            "settings set": {"description": "Change performance or system settings", "mutates": true, "supports_dry_run": true, "flags": {"report_rate": {"type": "integer", "enum": [1000, 2000, 4000, 8000]}, "sleep_minutes": {"type": "integer", "range": [60, 1800], "step": 30}, "never_sleep": {"type": "boolean"}, "win_lock": {"type": "boolean"}, "mac_mode": {"type": "boolean"}}},
             "completions": {"description": "Generate shell completions", "arguments": {"shell": ["bash", "zsh", "fish", "powershell", "elvish"]}},
         },
         "global_flags": {
@@ -424,7 +472,7 @@ fn emit_help_json(cli: &Cli, started: Instant) -> u8 {
             "timeout_ms": {"type": "integer", "default": 1200, "env": "MCHOSE_K87_TIMEOUT_MS"},
         },
         "exit_codes": {"0": "success", "1": "general/HID I/O error", "2": "usage/input error", "3": "device not found", "4": "permission denied", "75": "temporary timeout", "76": "protocol error", "78": "configuration error", "141": "stdout pipe closed"},
-        "examples": ["mchose-k87 doctor --json", "mchose-k87 info", "mchose-k87 light status --json", "mchose-k87 light set --zone backlight --color blue --brightness 30 --dry-run"],
+        "examples": ["mchose-k87 doctor --json", "mchose-k87 device status --json", "mchose-k87 settings get --json", "mchose-k87 settings set --report-rate 2000 --dry-run --json", "mchose-k87 light set --zone backlight --color blue --brightness 30 --dry-run"],
     });
     match success_json(&data, &[], started.elapsed(), None).and_then(|text| write_stdout(&text)) {
         Ok(()) => EXIT_OK,

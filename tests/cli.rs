@@ -131,6 +131,8 @@ fn help_json_exposes_discovery_contract() {
     assert_eq!(value["status"], "ok");
     assert_eq!(value["data"]["name"], "mchose-k87");
     assert!(value["data"]["commands"]["doctor"].is_object());
+    assert!(value["data"]["commands"]["device status"].is_object());
+    assert!(value["data"]["commands"]["settings set"].is_object());
     assert!(value["data"]["commands"]["light set"].is_object());
     assert_eq!(value["data"]["exit_codes"]["75"], "temporary timeout");
 }
@@ -167,5 +169,19 @@ fn version_is_machine_friendly() {
         .arg("--version")
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("mchose-k87 0.1.0"));
+        .stdout(predicate::str::starts_with("mchose-k87 0.2.0"));
+}
+
+#[test]
+fn settings_validation_rejects_unsupported_values_before_touching_hardware() {
+    for args in [
+        ["settings", "set", "--report-rate", "3000", "--json"],
+        ["settings", "set", "--sleep-minutes", "75", "--json"],
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2));
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["status"], "error");
+        assert_eq!(error["error"]["code"], "USAGE_ERROR");
+    }
 }

@@ -125,6 +125,49 @@ Byte 9 的低 4 位是 light config type；高 4 位是三路总输出开关：
 
 Payload 为 `[profile_index]` 加修改后的 10 字节 profile 内容，共 11 字节。成功返回 `00`。CLI 会保留所有无关字段，只修改目标区域的输出 bit。
 
+## Device status and settings commands
+
+### `0x0900` — read base information
+
+Payload 为空。真实 K87 V3 响应为 20 字节，例如：
+
+```text
+37 38 23 20 03 02 00 00 00 10 02 00 63 00 0c e4 00 d5 9b f5
+```
+
+本项目已验证的字段：
+
+- byte 10：连接状态，`1` 有线，`2` 2.4G 无线
+- byte 11：充电状态，`0` 未充电，`1` 充电中，`2` 已充满
+- byte 12：电池百分比
+- byte 13：游戏安全模式
+- byte 14：`activeIndex = value & 3`，`onboardCount = (value >> 2) & 7`
+- byte 15：4 个 2-bit profile 顺序值
+- byte 16：滚轮模式，`0` 音量，`1` 亮度，`2` 滚轮
+- byte 17..19：色彩校准 RGB
+
+### `0x0901` — read firmware version
+
+Payload `[0]` 返回键盘固件，`[1]` 返回接收器固件。响应前两个字节为小端整数，按十六进制显示。真机 V46/V32 的响应分别是 `[46 00]` 和 `[32 00]`。
+
+### `0x0904` — read battery
+
+Payload 为空，响应 `[charging_status, percent]`。真机返回 `[0, 99]`，与网页版 99% 一致。
+
+### Performance and system settings
+
+`settings get` 直接解析 profile 命令 `0x0205` 的 11 字节响应；`settings set` 使用 `0x030B` 回写完整 profile，保留无关字段并读回校验。
+
+| Profile 字段 | 映射 |
+| --- | --- |
+| report rate byte 10 | `0..3` → 1000 / 2000 / 4000 / 8000 Hz |
+| sleep time byte 2 | 单位为 30 分钟；`6` → 180 分钟 |
+| mode byte bit 1 | `1` 为永不休眠 |
+| byte 8 | `1` 为 Win 键锁定 |
+| byte 3 | `1` 为 Mac 默认层 |
+
+真机把回报率从 `1000` 写到 `2000` 后，profile byte 10 从 `0` 变为 `1`，读回成功，再恢复为 `0`。
+
 ## Zones
 
 | Zone | `band_index` | `config_index` | Profile effect byte | Output bit |

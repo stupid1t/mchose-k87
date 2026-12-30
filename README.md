@@ -4,6 +4,8 @@
 
 - 单一可执行文件，适合复制分发
 - 支持颜色、亮度、速度、方向、灯效切换与三路总输出开关
+- 读取电池、充电、键盘/接收器固件、连接模式与板载配置槽位
+- 修改回报率、自动休眠、永不休眠、Win 键锁定与 Mac 模式
 - 写入后读回校验，避免“参数已保存但灯没亮”的假成功
 - 每个命令支持稳定的 `--json` 输出
 - 所有写操作支持 `--dry-run`，先查看将发送的完整 HID 报告
@@ -43,6 +45,8 @@ mchose-k87 doctor
 # 查看设备和当前真实灯光状态
 mchose-k87 devices
 mchose-k87 info
+mchose-k87 device status
+mchose-k87 settings get
 mchose-k87 light status
 
 # 背光灯：白色常亮 80%
@@ -57,6 +61,10 @@ mchose-k87 light use --zone ambient --effect rainbow
 # 关闭或重新打开某个区域的总输出
 mchose-k87 light off --zone indicator
 mchose-k87 light on --zone indicator
+
+# 将回报率从 1k 改为 2k（先预览）
+mchose-k87 settings set --report-rate 2000 --dry-run --json
+mchose-k87 settings set --report-rate 2000
 ```
 
 所有修改都可以先预览：
@@ -74,7 +82,10 @@ mchose-k87 light set --zone backlight --color blue --brightness 30 --dry-run --j
 | `doctor` | 检查版本、HID 后端、配置依赖、设备连接和只读协议响应 |
 | `devices` | 列出匹配的厂商灯光 HID 接口 |
 | `info` | 显示产品、固件版本、序列号、当前灯效与各区域总输出状态 |
+| `device status` | 读取电池/充电、键盘与接收器固件、连接模式、配置槽位、滚轮模式和校准 RGB |
 | `effects --zone <ZONE>` | 列出某个区域支持的灯效 ID、英文名和中文名 |
+| `settings get` | 读取回报率、休眠、永不休眠、Win 锁和 Mac 模式 |
+| `settings set ...` | 修改性能或系统设置，保留其他 profile 字段；支持 `--dry-run` |
 | `light status [--zone]` | 读取当前生效灯效、参数和真实输出状态 |
 | `light get --zone [--effect]` | 读取已经保存的灯效参数 |
 | `light set --zone ...` | 修改参数并启用目标灯效；支持 `--dry-run` |
@@ -212,6 +223,8 @@ K87 V3 的灯光由两部分共同决定：
 
 协议细节见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
+网页版能力与 CLI 覆盖边界见 [docs/COVERAGE.md](docs/COVERAGE.md)。未覆盖的改键、高级键、宏、GIF、云端、色彩校准、音乐律动、固件升级和恢复出厂均记录了暂缓原因。
+
 <a id="troubleshooting"></a>
 
 ## Troubleshooting
@@ -260,6 +273,8 @@ mchose-k87 --verbose light status --zone indicator
 - 读取灯光参数与 profile 状态
 - 写入灯效参数和模式
 - 切换三路灯光输出位
+- 读取设备状态、固件与电池信息
+- 写入已验证的回报率、休眠、Win 锁和 Mac 模式字段
 
 不实现固件升级、OTA、按键映射、宏、校准写入或任意原始写入命令。固件更新后私有协议可能变化。
 

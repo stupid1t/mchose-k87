@@ -1,10 +1,13 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
 use crate::protocol::{Zone, parse_integer};
 
 const EXAMPLES: &str = "EXAMPLES
   $ mchose-k87 devices
+  $ mchose-k87 device status --json
+  $ mchose-k87 settings get --json
+  $ mchose-k87 settings set --report-rate 2000 --dry-run --json
   $ mchose-k87 light status --zone indicator --json
   $ mchose-k87 light set --zone backlight --effect solid --color blue --brightness 30
   $ mchose-k87 light set --zone indicator --color '#7A5CFF' --brightness 60 --dry-run
@@ -26,8 +29,8 @@ EXIT CODES
 #[command(
     name = "mchose-k87",
     version,
-    about = "Control MCHOSE K87 V3 lighting from the terminal",
-    long_about = "A fast, script-friendly lighting controller for the MCHOSE K87 V3 keyboard.\n\nWorks with the keyboard's vendor HID interface in USB/2.4G mode. Bluetooth is not supported by the vendor lighting interface.",
+    about = "Inspect and control the MCHOSE K87 V3 from the terminal",
+    long_about = "A fast, script-friendly controller for the MCHOSE K87 V3 keyboard.\n\nControls normal lighting, reads battery/firmware/connection status, and changes performance and system settings. Works with the vendor HID interface in USB/2.4G mode; Bluetooth is not supported by that interface.",
     after_help = EXAMPLES,
     color = clap::ColorChoice::Never,
     disable_help_subcommand = true
@@ -77,6 +80,9 @@ pub enum Command {
     /// List supported K87 V3 lighting HID interfaces.
     Devices,
 
+    /// Read battery, firmware, connection, and profile-slot status.
+    Device(DeviceArgs),
+
     /// Show the connected keyboard, firmware, and active effects.
     Info,
 
@@ -86,8 +92,77 @@ pub enum Command {
     /// Read or change keyboard lighting.
     Light(LightArgs),
 
+    /// Read or change performance and system settings.
+    Settings(SettingsArgs),
+
     /// Generate shell completions (bash, zsh, fish, powershell, elvish).
     Completions(CompletionsArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DeviceArgs {
+    #[command(subcommand)]
+    pub action: DeviceAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeviceAction {
+    /// Read battery, charging, firmware, connection, and onboard profile status.
+    Status,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SettingsArgs {
+    #[command(subcommand)]
+    pub action: SettingsAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SettingsAction {
+    /// Show report rate, sleep, Win lock, and Mac mode.
+    Get,
+
+    /// Change performance or system settings; preserves unrelated fields.
+    Set(SettingsSetArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum Toggle {
+    On,
+    Off,
+}
+
+impl From<Toggle> for bool {
+    fn from(value: Toggle) -> Self {
+        matches!(value, Toggle::On)
+    }
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SettingsSetArgs {
+    /// Keyboard report rate in Hz: 1000, 2000, 4000, or 8000.
+    #[arg(long, value_name = "HZ", value_parser = parse_report_rate)]
+    pub report_rate: Option<u32>,
+
+    /// Auto-sleep delay in minutes: 60..1800 in 30-minute steps.
+    #[arg(long, value_name = "MINUTES", value_parser = parse_sleep_minutes)]
+    pub sleep_minutes: Option<u16>,
+
+    /// Disable automatic sleep entirely.
+    #[arg(long, value_enum, value_name = "on|off")]
+    pub never_sleep: Option<Toggle>,
+
+    /// Lock the Windows key.
+    #[arg(long, value_enum, value_name = "on|off")]
+    pub win_lock: Option<Toggle>,
+
+    /// Switch the default key layer between Windows and macOS.
+    #[arg(long, value_enum, value_name = "on|off")]
+    pub mac_mode: Option<Toggle>,
+
+    /// Show the exact HID report without writing it to the keyboard.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -222,6 +297,29 @@ fn parse_timeout(value: &str) -> Result<u32, String> {
         .map_err(|_| format!("invalid timeout '{value}'; use an integer number of milliseconds"))?;
     if !(1..=60_000).contains(&parsed) {
         return Err("timeout must be between 1 and 60000 milliseconds".to_owned());
+    }
+    Ok(parsed)
+}
+
+fn parse_report_rate(value: &str) -> Result<u32, String> {
+    let parsed = value
+        .parse::<u32>()
+        .map_err(|_| format!("invalid report rate '{value}'; use 1000, 2000, 4000, or 8000"))?;
+    if [1000, 2000, 4000, 8000].contains(&parsed) {
+        Ok(parsed)
+    } else {
+        Err(format!(
+            "unsupported report rate {parsed}; use 1000, 2000, 4000, or 8000"
+        ))
+    }
+}
+
+fn parse_sleep_minutes(value: &str) -> Result<u16, String> {
+    let parsed = value
+        .parse::<u16>()
+        .map_err(|_| format!("invalid sleep time '{value}'; use minutes from 60 to 1800"))?;
+    if !(60..=1800).contains(&parsed) || parsed % 30 != 0 {
+        return Err("sleep time must be 60..1800 minutes in 30-minute steps".to_owned());
     }
     Ok(parsed)
 }

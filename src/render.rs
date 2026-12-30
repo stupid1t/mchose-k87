@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
 
-use crate::device::{DisableResult, InterfaceInfo, MutationResult, ParamsView, StatusResult};
+use crate::device::{
+    DeviceStatus, DisableResult, InterfaceInfo, MutationResult, ParamsView, SettingsMutation,
+    SettingsView, StatusResult,
+};
 use crate::output::{Palette, Warning};
 use crate::protocol::{EffectDefinition, EffectParams, ProfileConfig, RANDOM_COLOR_INDEX, Zone};
 
@@ -142,6 +145,136 @@ pub fn info(interface: &InterfaceInfo, profile: ProfileConfig, palette: &Palette
             "Inspect saved parameters: mchose-k87 light status".to_owned(),
             "Preview a change: mchose-k87 light set --zone indicator --color red --brightness 50 --dry-run".to_owned(),
         ],
+    )
+}
+
+pub fn device_status(status: &DeviceStatus, palette: &Palette) -> Rendered {
+    let data = serde_json::to_value(status).expect("device status is serializable");
+    let charging = match status.battery.charging_status.as_str() {
+        "charging" => "充电中",
+        "full" => "已充满",
+        "not_charging" => "未充电",
+        _ => "充电状态未知",
+    };
+    let connection = match status.connection.as_str() {
+        "wired" => "USB 有线",
+        "wireless_2_4g" => "2.4G 无线",
+        _ => "未知",
+    };
+    let human = [
+        palette.bold(&status.product),
+        format!(
+            "电池: {}% · {} · 连接: {}",
+            status.battery.percent, charging, connection
+        ),
+        format!(
+            "固件: 键盘 V{} · 接收器 V{}",
+            status.firmware.keyboard, status.firmware.receiver
+        ),
+        format!(
+            "板载配置: 当前槽位 {} · 共 {} 个 · 顺序 {}",
+            status.profile.active_index,
+            status.profile.onboard_count,
+            status
+                .profile
+                .order
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        format!(
+            "滚轮模式: {} · 游戏安全模式: {} · 校准 RGB: {}, {}, {}",
+            status.wheel_key_mode,
+            status.game_safe_mode,
+            status.calibration_rgb[0],
+            status.calibration_rgb[1],
+            status.calibration_rgb[2]
+        ),
+    ]
+    .join("\n");
+    Rendered::new(
+        data,
+        human,
+        format!("battery={}%", status.battery.percent),
+        vec![
+            "Read performance settings: mchose-k87 settings get --json".to_owned(),
+            "Inspect active lighting: mchose-k87 info --json".to_owned(),
+        ],
+    )
+}
+
+pub fn settings(view: &SettingsView, palette: &Palette) -> Rendered {
+    let data = serde_json::to_value(view).expect("settings are serializable");
+    Rendered::new(
+        data,
+        settings_human(view, palette),
+        format!("report_rate={}Hz", view.report_rate_hz),
+        vec![
+            "Preview a report-rate change: mchose-k87 settings set --report-rate 2000 --dry-run --json".to_owned(),
+            "Read device status: mchose-k87 device status --json".to_owned(),
+        ],
+    )
+}
+
+pub fn settings_mutation(result: &SettingsMutation, palette: &Palette) -> Rendered {
+    let data = serde_json::to_value(result).expect("settings mutation is serializable");
+    let state = if result.dry_run {
+        "计划变更（未写入键盘）"
+    } else if result.changed {
+        "已应用"
+    } else {
+        "无需修改"
+    };
+    let mut lines = vec![
+        format!("{} {}", palette.bold(state), "性能与系统设置"),
+        settings_human(&result.settings, palette),
+    ];
+    if result.dry_run && !result.planned_reports.is_empty() {
+        lines.push("Planned HID reports:".to_owned());
+        for (index, report) in result.planned_reports.iter().enumerate() {
+            lines.push(format!(
+                "  {}. {:<22} command {} sequence {:>3}  {}",
+                index + 1,
+                report.action,
+                report.command,
+                report.sequence,
+                report.report
+            ));
+        }
+    }
+    let mut rendered = Rendered::new(
+        data,
+        lines.join("\n"),
+        format!("report_rate={}Hz", result.settings.report_rate_hz),
+        vec![
+            "Verify settings: mchose-k87 settings get --json".to_owned(),
+            "Check device status: mchose-k87 device status --json".to_owned(),
+        ],
+    );
+    rendered.dry_run = Some(result.dry_run);
+    rendered
+}
+
+fn settings_human(view: &SettingsView, palette: &Palette) -> String {
+    let sleep = if view.never_sleep {
+        "永不休眠".to_owned()
+    } else {
+        format!("{} 分钟", view.sleep_minutes)
+    };
+    let toggle = |enabled: bool| {
+        if enabled {
+            palette.green("开启")
+        } else {
+            palette.dim("关闭")
+        }
+    };
+    format!(
+        "回报率: {} Hz\n休眠: {}\nWin 键锁定: {}\nMac 模式: {}",
+        view.report_rate_hz,
+        sleep,
+        toggle(view.win_lock),
+        toggle(view.mac_mode)
     )
 }
 

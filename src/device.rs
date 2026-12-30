@@ -6,9 +6,10 @@ use serde::Serialize;
 
 use crate::error::AppError;
 use crate::protocol::{
-    ActiveEffects, CMD_GET_LIGHT, CMD_GET_PROFILE, CMD_SET_LIGHT, CMD_SET_MODE, CMD_SET_PROFILE,
-    EffectDefinition, EffectParams, Packet, ProfileConfig, SUPPORTED_PRODUCT_IDS, VENDOR_ID, Zone,
-    decode_packet, encode_packet, product_name, report_bytes,
+    ActiveEffects, CMD_GET_BASE_INFO, CMD_GET_BATTERY, CMD_GET_FW_VERSION, CMD_GET_LIGHT,
+    CMD_GET_PROFILE, CMD_SET_LIGHT, CMD_SET_MODE, CMD_SET_PROFILE, EffectDefinition, EffectParams,
+    Packet, ProfileConfig, SUPPORTED_PRODUCT_IDS, VENDOR_ID, Zone, decode_packet, encode_packet,
+    product_name, report_bytes,
 };
 
 pub const VENDOR_USAGE_PAGE: u16 = 0xFF80;
@@ -537,6 +538,137 @@ impl<T: Transport> Keyboard<T> {
             params: ParamsView::from_params(stored, effective),
         })
     }
+
+    fn firmware_version(&mut self, component: u8) -> Result<String, AppError> {
+        let payload = self.request(CMD_GET_FW_VERSION, &[component])?;
+        if payload.len() < 2 {
+            return Err(AppError::protocol(format!(
+                "unexpected firmware response length {}; expected at least 2",
+                payload.len()
+            )));
+        }
+        Ok(format!(
+            "{:X}",
+            u16::from_le_bytes([payload[0], payload[1]])
+        ))
+    }
+
+    pub fn device_status(&mut self) -> Result<DeviceStatus, AppError> {
+        let base = parse_base_info(&self.request(CMD_GET_BASE_INFO, &[])?)?;
+        let firmware_keyboard = self.firmware_version(0)?;
+        let firmware_receiver = self.firmware_version(1)?;
+        let battery_payload = self.request(CMD_GET_BATTERY, &[])?;
+        if battery_payload.len() < 2 {
+            return Err(AppError::protocol(format!(
+                "unexpected battery response length {}; expected at least 2",
+                battery_payload.len()
+            )));
+        }
+        let (charging, battery_percent) =
+            parse_charging_status(battery_payload[0], battery_payload[1]);
+        Ok(DeviceStatus {
+            product: self.interface.product.clone(),
+            firmware: FirmwareVersions {
+                keyboard: firmware_keyboard,
+                receiver: firmware_receiver,
+            },
+            battery: BatteryStatus {
+                percent: battery_percent,
+                charging_status: charging,
+            },
+            connection: parse_connection_status(base.connect_status),
+            game_safe_mode: if base.game_safe_mode <= 1 {
+                "off".to_owned()
+            } else {
+                "unknown".to_owned()
+            },
+            profile: base.profile,
+            wheel_key_mode: match base.wheel_key_mode {
+                0 => "volume",
+                1 => "brightness",
+                2 => "wheel",
+                _ => "unknown",
+            }
+            .to_owned(),
+            calibration_rgb: base.calibration_rgb,
+        })
+    }
+
+    pub fn settings(&mut self) -> Result<SettingsView, AppError> {
+        Ok(SettingsView::from_profile(self.profile_config()?))
+    }
+
+    pub fn apply_settings(
+        &mut self,
+        patch: SettingsPatch,
+        dry_run: bool,
+    ) -> Result<SettingsMutation, AppError> {
+        let before = self.profile_config()?;
+        let mut updated = before;
+        if let Some(hz) = patch.report_rate_hz {
+            let raw = report_rate_raw(hz).ok_or_else(|| {
+                AppError::input(
+                    format!("unsupported report rate {hz} Hz"),
+                    "Use one of: 1000, 2000, 4000, 8000",
+                )
+            })?;
+            updated.report_rate = raw;
+        }
+        if let Some(minutes) = patch.sleep_minutes {
+            if !(60..=1800).contains(&minutes) || minutes % 30 != 0 {
+                return Err(AppError::input(
+                    format!("unsupported sleep time {minutes} minutes"),
+                    "Use a value from 60 to 1800 minutes in 30-minute steps",
+                ));
+            }
+            updated.sleep_time = (minutes / 30) as u8;
+        }
+        if let Some(never_sleep) = patch.never_sleep {
+            if never_sleep {
+                updated.mode_byte |= 0x02;
+            } else {
+                updated.mode_byte &= !0x02;
+            }
+        }
+        if let Some(win_lock) = patch.win_lock {
+            updated.win_lock = u8::from(win_lock);
+        }
+        if let Some(mac_mode) = patch.mac_mode {
+            updated.key_layer = u8::from(mac_mode);
+        }
+
+        let settings = SettingsView::from_profile(updated);
+        if updated == before {
+            return Ok(SettingsMutation {
+                dry_run,
+                changed: false,
+                settings,
+                planned_reports: Vec::new(),
+            });
+        }
+        let planned = if dry_run {
+            vec![self.plan("set_profile_settings", CMD_SET_PROFILE, &updated.to_bytes())?]
+        } else {
+            self.set_profile_config(updated)?;
+            let verified = self.profile_config()?;
+            if verified != updated {
+                return Err(AppError::protocol(
+                    "read-back settings do not match the requested profile configuration",
+                ));
+            }
+            Vec::new()
+        };
+        Ok(SettingsMutation {
+            dry_run,
+            changed: true,
+            settings: SettingsView::from_profile(if dry_run {
+                updated
+            } else {
+                self.profile_config()?
+            }),
+            planned_reports: planned,
+        })
+    }
 }
 
 fn with_active_effect(mut profile: ProfileConfig, zone: Zone, effect_id: u8) -> ProfileConfig {
@@ -626,6 +758,145 @@ pub struct StatusResult {
     pub active: ActiveEffects,
     pub zone_enabled: bool,
     pub params: ParamsView,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FirmwareVersions {
+    pub keyboard: String,
+    pub receiver: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatteryStatus {
+    pub percent: u8,
+    pub charging_status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileSlotInfo {
+    pub active_index: u8,
+    pub onboard_count: u8,
+    pub order: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceStatus {
+    pub product: String,
+    pub firmware: FirmwareVersions,
+    pub battery: BatteryStatus,
+    pub connection: String,
+    pub game_safe_mode: String,
+    pub profile: ProfileSlotInfo,
+    pub wheel_key_mode: String,
+    pub calibration_rgb: [u8; 3],
+}
+
+struct RawBaseInfo {
+    connect_status: u8,
+    game_safe_mode: u8,
+    profile: ProfileSlotInfo,
+    wheel_key_mode: u8,
+    calibration_rgb: [u8; 3],
+}
+
+fn parse_base_info(payload: &[u8]) -> Result<RawBaseInfo, AppError> {
+    if payload.len() < 20 {
+        return Err(AppError::protocol(format!(
+            "unexpected base-info response length {}; expected at least 20",
+            payload.len()
+        )));
+    }
+    let profile_info = payload[14];
+    let order_bits = payload[15];
+    Ok(RawBaseInfo {
+        connect_status: payload[10],
+        game_safe_mode: payload[13],
+        profile: ProfileSlotInfo {
+            active_index: profile_info & 0x03,
+            onboard_count: (profile_info >> 2) & 0x07,
+            order: (0..4)
+                .map(|index| (order_bits >> (index * 2)) & 0x03)
+                .collect(),
+        },
+        wheel_key_mode: payload[16],
+        calibration_rgb: [payload[17], payload[18], payload[19]],
+    })
+}
+
+fn parse_charging_status(raw: u8, percent: u8) -> (String, u8) {
+    let status = match raw {
+        0 => "not_charging",
+        1 => "charging",
+        2 => "full",
+        _ => "unknown",
+    };
+    (status.to_owned(), percent)
+}
+
+fn parse_connection_status(raw: u8) -> String {
+    match raw {
+        1 => "wired",
+        2 => "wireless_2_4g",
+        _ => "unknown",
+    }
+    .to_owned()
+}
+
+pub const REPORT_RATES_HZ: [u32; 4] = [1000, 2000, 4000, 8000];
+
+fn report_rate_raw(hz: u32) -> Option<u8> {
+    REPORT_RATES_HZ
+        .iter()
+        .position(|candidate| *candidate == hz)
+        .map(|index| index as u8)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SettingsView {
+    pub profile_index: u8,
+    pub report_rate_hz: u32,
+    pub report_rate_raw: u8,
+    pub sleep_minutes: u16,
+    pub sleep_time_raw: u8,
+    pub never_sleep: bool,
+    pub win_lock: bool,
+    pub mac_mode: bool,
+}
+
+impl SettingsView {
+    fn from_profile(profile: ProfileConfig) -> Self {
+        let report_rate_hz = REPORT_RATES_HZ
+            .get(profile.report_rate as usize)
+            .copied()
+            .unwrap_or(0);
+        Self {
+            profile_index: profile.profile_index,
+            report_rate_hz,
+            report_rate_raw: profile.report_rate,
+            sleep_minutes: u16::from(profile.sleep_time) * 30,
+            sleep_time_raw: profile.sleep_time,
+            never_sleep: (profile.mode_byte & 0x02) != 0,
+            win_lock: profile.win_lock == 1,
+            mac_mode: profile.key_layer == 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SettingsPatch {
+    pub report_rate_hz: Option<u32>,
+    pub sleep_minutes: Option<u16>,
+    pub never_sleep: Option<bool>,
+    pub win_lock: Option<bool>,
+    pub mac_mode: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SettingsMutation {
+    pub dry_run: bool,
+    pub changed: bool,
+    pub settings: SettingsView,
+    pub planned_reports: Vec<PlannedReport>,
 }
 
 pub type ActiveMap = BTreeMap<String, u8>;

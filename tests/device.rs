@@ -1,10 +1,11 @@
 use std::collections::{HashMap, VecDeque};
 
-use mchose_k87::device::{InterfaceInfo, Keyboard, Transport};
+use mchose_k87::device::{InterfaceInfo, Keyboard, SettingsPatch, Transport};
 use mchose_k87::error::AppError;
 use mchose_k87::protocol::{
-    CMD_GET_LIGHT, CMD_GET_PROFILE, CMD_SET_LIGHT, CMD_SET_MODE, CMD_SET_PROFILE, EffectParams,
-    REPORT_ID, Zone, decode_packet, xor_checksum,
+    CMD_GET_BASE_INFO, CMD_GET_BATTERY, CMD_GET_FW_VERSION, CMD_GET_LIGHT, CMD_GET_PROFILE,
+    CMD_SET_LIGHT, CMD_SET_MODE, CMD_SET_PROFILE, EffectParams, REPORT_ID, Zone, decode_packet,
+    xor_checksum,
 };
 
 struct FakeTransport {
@@ -83,6 +84,23 @@ impl Transport for FakeTransport {
                 self.profile = payload.clone();
                 self.reply(&request, &[0]);
             }
+            CMD_GET_BASE_INFO => {
+                self.reply(
+                    &request,
+                    &[
+                        55, 56, 35, 32, 3, 2, 0, 0, 0, 16, 2, 0, 99, 0, 12, 228, 0, 213, 155, 245,
+                    ],
+                );
+            }
+            CMD_GET_FW_VERSION => {
+                let reply: &[u8] = if payload.first() == Some(&0) {
+                    &[70, 0, 0, 0]
+                } else {
+                    &[50, 0, 0, 0]
+                };
+                self.reply(&request, reply);
+            }
+            CMD_GET_BATTERY => self.reply(&request, &[0, 99]),
             command => panic!("unexpected command {command:#06x}"),
         }
         Ok(report.len())
@@ -199,4 +217,62 @@ fn repeating_the_same_set_is_idempotent() {
         2,
         "only profile and parameter reads"
     );
+}
+
+#[test]
+fn device_status_reads_battery_firmware_connection_and_profile_info() {
+    let mut keyboard = keyboard();
+    let status = keyboard.device_status().unwrap();
+    assert_eq!(status.battery.percent, 99);
+    assert_eq!(status.battery.charging_status, "not_charging");
+    assert_eq!(status.connection, "wireless_2_4g");
+    assert_eq!(status.firmware.keyboard, "46");
+    assert_eq!(status.firmware.receiver, "32");
+    assert_eq!(status.profile.active_index, 0);
+    assert_eq!(status.profile.onboard_count, 3);
+    assert_eq!(status.profile.order, vec![0, 1, 2, 3]);
+    assert_eq!(status.wheel_key_mode, "volume");
+    assert_eq!(status.calibration_rgb, [213, 155, 245]);
+}
+
+#[test]
+fn settings_are_decoded_from_profile_configuration() {
+    let mut keyboard = keyboard();
+    let settings = keyboard.settings().unwrap();
+    assert_eq!(settings.report_rate_hz, 1000);
+    assert_eq!(settings.sleep_minutes, 180);
+    assert!(!settings.never_sleep);
+    assert!(!settings.win_lock);
+    assert!(!settings.mac_mode);
+}
+
+#[test]
+fn settings_patch_preserves_unrelated_fields_and_supports_dry_run() {
+    let mut keyboard = keyboard();
+    let before = keyboard.transport().profile.clone();
+    let patch = SettingsPatch {
+        report_rate_hz: Some(2000),
+        sleep_minutes: Some(240),
+        never_sleep: Some(true),
+        win_lock: Some(true),
+        mac_mode: Some(false),
+    };
+    let planned = keyboard.apply_settings(patch.clone(), true).unwrap();
+    assert!(planned.dry_run);
+    assert!(planned.changed);
+    assert_eq!(planned.settings.report_rate_hz, 2000);
+    assert_eq!(planned.settings.sleep_minutes, 240);
+    assert!(planned.settings.never_sleep);
+    assert!(planned.settings.win_lock);
+    assert_eq!(planned.planned_reports.len(), 1);
+    assert_eq!(keyboard.transport().profile, before);
+
+    let applied = keyboard.apply_settings(patch, false).unwrap();
+    assert!(!applied.dry_run);
+    assert!(applied.changed);
+    assert_eq!(keyboard.transport().profile[10], 1);
+    assert_eq!(keyboard.transport().profile[2], 8);
+    assert_eq!(keyboard.transport().profile[1] & 0x02, 0x02);
+    assert_eq!(keyboard.transport().profile[8], 1);
+    assert_eq!(keyboard.settings().unwrap().report_rate_hz, 2000);
 }

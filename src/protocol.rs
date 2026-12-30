@@ -18,6 +18,9 @@ pub const CMD_SET_LIGHT: u16 = 0x0303;
 pub const CMD_SET_MODE: u16 = 0x0302;
 pub const CMD_GET_PROFILE: u16 = 0x0205;
 pub const CMD_SET_PROFILE: u16 = 0x030B;
+pub const CMD_GET_BASE_INFO: u16 = 0x0900;
+pub const CMD_GET_FW_VERSION: u16 = 0x0901;
+pub const CMD_GET_BATTERY: u16 = 0x0904;
 
 pub const CUSTOM_COLOR_INDEX: u8 = 9;
 pub const RANDOM_COLOR_INDEX: u8 = 8;
